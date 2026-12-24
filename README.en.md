@@ -1,5 +1,9 @@
 # Stratum
 
+![Status](https://img.shields.io/badge/status-beta-e09145)
+![Platform](https://img.shields.io/badge/platform-Windows%20verified%20%7C%20macOS%2FLinux%20untested-78716c)
+![License](https://img.shields.io/badge/license-MIT-4ca87b)
+
 English | [한국어](README.md)
 
 **A local-first Markdown wiki workspace built for human + AI agent collaboration** (Electron + React + Starlette + Three.js).

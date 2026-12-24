@@ -1,5 +1,9 @@
 # Stratum
 
+![Status](https://img.shields.io/badge/status-beta-e09145)
+![Platform](https://img.shields.io/badge/platform-Windows%20verified%20%7C%20macOS%2FLinux%20untested-78716c)
+![License](https://img.shields.io/badge/license-MIT-4ca87b)
+
 [English](README.en.md) | 한국어
 
 AI 에이전트가 함께 읽고·제안하고·검증하는 로컬 마크다운 위키 워크스페이스 (Electron + React + Starlette + Three.js).

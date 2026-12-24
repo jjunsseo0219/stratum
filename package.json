@@ -1,6 +1,6 @@
 {
   "name": "stratum",
-  "version": "1.0.0",
+  "version": "0.1.0-beta",
   "private": true,
   "description": "Next-gen local wiki editor combining Obsidian core workflows with unified XZ-physics + Y-time-axis 3D graph and local Hybrid RRF AI.",
   "license": "MIT",
