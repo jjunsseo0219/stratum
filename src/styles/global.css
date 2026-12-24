@@ -418,6 +418,18 @@ select {
   color: var(--text-bright);
   font-weight: 500;
 }
+.pane-tab.dragging {
+  opacity: 0.45;
+}
+.pane-tab.drop-before {
+  box-shadow: inset 2px 0 0 var(--color-accent);
+}
+.pane-tab.drop-after {
+  box-shadow: inset -2px 0 0 var(--color-accent);
+}
+.pane-tabs-scroll.drop-target {
+  box-shadow: inset -2px 0 0 var(--color-accent);
+}
 .pane-tab-title {
   overflow: hidden;
   text-overflow: ellipsis;

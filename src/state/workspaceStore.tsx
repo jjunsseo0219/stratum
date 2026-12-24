@@ -145,6 +145,7 @@ interface WorkspaceContextValue {
   openKanban: (opts?: { split?: 'row' | 'column' }) => void;
   openChronicle: (opts?: { split?: 'row' | 'column' }) => void;
   closeTab: (paneId: string, tabId: string) => void;
+  moveTab: (fromPaneId: string, tabId: string, toPaneId: string, toIndex?: number) => void;
   activateTab: (paneId: string, tabId: string) => void;
   cycleTab: (dir: 1 | -1) => void;
   setTabViewMode: (paneId: string, tabId: string, mode: EditorViewMode) => void;
@@ -901,6 +902,59 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const moveTab = useCallback((fromPaneId: string, tabId: string, toPaneId: string, toIndex?: number) => {
+    setRootPane((prev) => {
+      const fromLeaf = findLeaf(prev, fromPaneId);
+      const toLeaf = findLeaf(prev, toPaneId);
+      if (!fromLeaf || !toLeaf) return prev;
+      const fromIdx = fromLeaf.tabs.findIndex((t) => t.id === tabId);
+      if (fromIdx === -1) return prev;
+      const movingTab = fromLeaf.tabs[fromIdx];
+
+      if (fromPaneId === toPaneId) {
+        const len = fromLeaf.tabs.length;
+        const target = toIndex === undefined ? len - 1 : Math.max(0, Math.min(len, toIndex));
+        if (target === fromIdx || target === fromIdx + 1) return prev;
+        const nextTabs = [...fromLeaf.tabs];
+        nextTabs.splice(fromIdx, 1);
+        const insertAt = target > fromIdx ? target - 1 : target;
+        nextTabs.splice(insertAt, 0, movingTab);
+        return updateLeaf(prev, fromPaneId, (l) => ({ ...l, tabs: nextTabs }));
+      }
+
+      const nextFromTabs = fromLeaf.tabs.filter((t) => t.id !== tabId);
+      const insertAt = toIndex === undefined ? toLeaf.tabs.length : Math.max(0, Math.min(toLeaf.tabs.length, toIndex));
+      const nextToTabs = [...toLeaf.tabs];
+      nextToTabs.splice(insertAt, 0, movingTab);
+
+      let nextTree = updateLeaf(prev, toPaneId, (l) => ({
+        ...l,
+        tabs: nextToTabs,
+        activeTabId: movingTab.id,
+      }));
+      if (nextFromTabs.length === 0) {
+        const collapsed = removeLeafNode(nextTree, fromPaneId);
+        if (collapsed) {
+          nextTree = collapsed;
+        } else {
+          nextTree = updateLeaf(nextTree, fromPaneId, (l) => ({ ...l, tabs: [], activeTabId: null }));
+        }
+      } else {
+        const nextFromActive =
+          fromLeaf.activeTabId === tabId
+            ? nextFromTabs[Math.min(fromIdx, nextFromTabs.length - 1)].id
+            : fromLeaf.activeTabId;
+        nextTree = updateLeaf(nextTree, fromPaneId, (l) => ({
+          ...l,
+          tabs: nextFromTabs,
+          activeTabId: nextFromActive,
+        }));
+      }
+      setActivePaneId(toPaneId);
+      return nextTree;
+    });
+  }, []);
+
   const activateTab = useCallback((paneId: string, tabId: string) => {
     setActivePaneId(paneId);
     setRootPane((prev) => updateLeaf(prev, paneId, (l) => ({ ...l, activeTabId: tabId })));
@@ -1139,6 +1193,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     openKanban,
     openChronicle,
     closeTab,
+    moveTab,
     activateTab,
     cycleTab,
     setTabViewMode,

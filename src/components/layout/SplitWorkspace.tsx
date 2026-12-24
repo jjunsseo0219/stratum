@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { Columns2, FileText, History, Image as ImageIcon, Kanban, Network, Rows2, X } from 'lucide-react';
 import { useWorkspace } from '../../state/workspaceStore';
 import type { PaneNode, WorkspaceTab } from '../../types/vault';
@@ -8,6 +8,9 @@ import { MarkdownPane } from '../editor/MarkdownPane';
 import { PdfViewerPane } from '../editor/PdfViewerPane';
 import { UnifiedGraph3D } from '../graph/UnifiedGraph3D';
 import { HandoffKanbanPane } from '../kanban/HandoffKanbanPane';
+
+const TAB_DRAG_MIME = 'application/x-stratum-tab';
+let activeTabDrag: { paneId: string; tabId: string } | null = null;
 
 function TabIcon({ tab }: { tab: WorkspaceTab }) {
   if (tab.kind === 'graph3d') return <Network size={13} style={{ color: 'var(--color-lavender)' }} />;
@@ -24,12 +27,16 @@ function PaneRenderer({ node }: { node: PaneNode }) {
     setActivePaneId,
     activateTab,
     closeTab,
+    moveTab,
     splitPane,
     resizeSplit,
     openGraph3D,
     createNewNote,
   } = useWorkspace();
   const splitRef = useRef<HTMLDivElement | null>(null);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{ index: number; side: 'before' | 'after' } | null>(null);
+  const [barDropActive, setBarDropActive] = useState(false);
 
   if (node.type === 'split') {
     const startDrag = (e: React.PointerEvent) => {
@@ -75,28 +82,115 @@ function PaneRenderer({ node }: { node: PaneNode }) {
       }}
     >
       <div className="pane-tab-bar">
-        <div className="pane-tabs-scroll">
-          {node.tabs.map((tab) => (
-            <div
-              key={tab.id}
-              className={`pane-tab ${tab.id === activeTab?.id ? 'active' : ''}`}
-              onClick={() => activateTab(node.id, tab.id)}
-              title={tab.path || tab.title}
-            >
-              <TabIcon tab={tab} />
-              <span className="pane-tab-title">{tab.title}</span>
-              <button
-                className="pane-tab-close"
-                title="탭 닫기 (Ctrl+W)"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  closeTab(node.id, tab.id);
+        <div
+          className={`pane-tabs-scroll ${barDropActive ? 'drop-target' : ''}`}
+          onDragOver={(e) => {
+            if (!activeTabDrag && !Array.from(e.dataTransfer.types).includes(TAB_DRAG_MIME)) return;
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'move';
+            if (e.target === e.currentTarget) {
+              setDropIndicator(null);
+              setBarDropActive(true);
+            }
+          }}
+          onDragLeave={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              setDropIndicator(null);
+              setBarDropActive(false);
+            }
+          }}
+          onDrop={(e) => {
+            const payload =
+              activeTabDrag ||
+              (() => {
+                try {
+                  const raw = e.dataTransfer.getData(TAB_DRAG_MIME);
+                  return raw ? (JSON.parse(raw) as { paneId: string; tabId: string }) : null;
+                } catch {
+                  return null;
+                }
+              })();
+            setDropIndicator(null);
+            setBarDropActive(false);
+            setDraggingTabId(null);
+            activeTabDrag = null;
+            if (!payload) return;
+            e.preventDefault();
+            moveTab(payload.paneId, payload.tabId, node.id, node.tabs.length);
+          }}
+        >
+          {node.tabs.map((tab, idx) => {
+            const isDropBefore = dropIndicator?.index === idx && dropIndicator.side === 'before';
+            const isDropAfter = dropIndicator?.index === idx && dropIndicator.side === 'after';
+            return (
+              <div
+                key={tab.id}
+                draggable
+                className={`pane-tab ${tab.id === activeTab?.id ? 'active' : ''} ${draggingTabId === tab.id ? 'dragging' : ''} ${isDropBefore ? 'drop-before' : ''} ${isDropAfter ? 'drop-after' : ''}`}
+                onClick={() => activateTab(node.id, tab.id)}
+                onDragStart={(e) => {
+                  const payload = { paneId: node.id, tabId: tab.id };
+                  activeTabDrag = payload;
+                  setDraggingTabId(tab.id);
+                  e.dataTransfer.effectAllowed = 'move';
+                  e.dataTransfer.setData(TAB_DRAG_MIME, JSON.stringify(payload));
                 }}
+                onDragEnd={() => {
+                  activeTabDrag = null;
+                  setDraggingTabId(null);
+                  setDropIndicator(null);
+                  setBarDropActive(false);
+                }}
+                onDragOver={(e) => {
+                  if (!activeTabDrag && !Array.from(e.dataTransfer.types).includes(TAB_DRAG_MIME)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.dataTransfer.dropEffect = 'move';
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const side: 'before' | 'after' = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+                  setBarDropActive(false);
+                  setDropIndicator({ index: idx, side });
+                }}
+                onDrop={(e) => {
+                  const payload =
+                    activeTabDrag ||
+                    (() => {
+                      try {
+                        const raw = e.dataTransfer.getData(TAB_DRAG_MIME);
+                        return raw ? (JSON.parse(raw) as { paneId: string; tabId: string }) : null;
+                      } catch {
+                        return null;
+                      }
+                    })();
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  const side: 'before' | 'after' = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after';
+                  setDropIndicator(null);
+                  setBarDropActive(false);
+                  setDraggingTabId(null);
+                  activeTabDrag = null;
+                  if (!payload) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  moveTab(payload.paneId, payload.tabId, node.id, side === 'before' ? idx : idx + 1);
+                }}
+                title={tab.path || tab.title}
               >
-                <X size={12} />
-              </button>
-            </div>
-          ))}
+                <TabIcon tab={tab} />
+                <span className="pane-tab-title">{tab.title}</span>
+                <button
+                  className="pane-tab-close"
+                  draggable={false}
+                  title="탭 닫기 (Ctrl+W)"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    closeTab(node.id, tab.id);
+                  }}
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            );
+          })}
         </div>
         <div className="pane-tab-actions">
           <button
