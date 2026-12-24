@@ -1,0 +1,13 @@
+{
+  "id": "office-converter",
+  "name": "오피스·한글 문서 변환기",
+  "version": "0.1.0",
+  "description": ".hwpx/.hwp/.docx/.pptx/.xlsx/.csv 문서를 마크다운(.md)으로 변환하고, LibreOffice가 있으면 레이아웃 PDF 캐시를 함께 생성합니다.",
+  "permissions": ["vault:read", "vault:write", "inbox:process", "shell:open", "ui:panel"],
+  "contributes": {
+    "inbox": ["office"],
+    "ui": ["review-modal-tab"],
+    "worker": ["office-converter"]
+  },
+  "default_enabled": true
+}

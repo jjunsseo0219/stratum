@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+.venv/
+venv/
+
+# Build outputs
+dist/
+dist-electron/
+*.tsbuildinfo
+
+# Python cache & tests
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Local Stratum runtime state & user data
+runtime.json
+recovery/
+proposals/
+chat/
+inbox/
+handoff/
+audit/
+automation-log.jsonl
+automation-config.json
+inbox-index.json
+plugin-state.json
+chat-config.json
+*.db
+*.db-shm
+*.db-wal
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.log

@@ -1,0 +1,479 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FileDiff,
+  Plus,
+  Send,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { api, streamChat } from '../../api/client';
+import { useI18n } from '../../i18n';
+import { useWorkspace } from '../../state/workspaceStore';
+import type {
+  ChatCitation,
+  ChatHealth,
+  ChatMessage,
+  ChatSessionSummary,
+  PaneNode,
+} from '../../types/vault';
+import { extractAtMentionQuery, parseInlineCitations } from '../../utils/chatCitations';
+import { fuzzyScore } from '../../utils/markdown';
+
+const SCOPE_FOLDERS = ['내신', '수행평가', '학생자치', '프로젝트', '인사이트'];
+
+function collectOpenMarkdownPaths(node: PaneNode): string[] {
+  if (node.type === 'leaf') {
+    return node.tabs
+      .filter((t) => t.kind === 'markdown' && t.path)
+      .map((t) => t.path as string);
+  }
+  return [
+    ...collectOpenMarkdownPaths(node.children[0]),
+    ...collectOpenMarkdownPaths(node.children[1]),
+  ];
+}
+
+export function AiChatPanel() {
+  const { tx } = useI18n();
+  const {
+    files,
+    rootPane,
+    activeNotePath,
+    buffers,
+    openFile,
+    setHoverPreview,
+    setModal,
+    refreshProposalsCount,
+    notify,
+  } = useWorkspace();
+
+  const [health, setHealth] = useState<ChatHealth | null>(null);
+  const [sessions, setSessions] = useState<ChatSessionSummary[]>([]);
+  const [sessionId, setSessionId] = useState<string>('');
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [input, setInput] = useState('');
+  const [cursorPos, setCursorPos] = useState(0);
+  const [streaming, setStreaming] = useState(false);
+  const [selectedFolders, setSelectedFolders] = useState<string[]>([]);
+  const [includeOpenTabs, setIncludeOpenTabs] = useState(true);
+  const [explicitPaths, setExplicitPaths] = useState<string[]>([]);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const activeSessionRef = useRef<string>('');
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
+
+  const mdFiles = useMemo(() => files.filter((f) => f.kind === 'markdown' && !f.is_meta), [files]);
+
+  const loadHealthAndSessions = useCallback(async () => {
+    try {
+      const [h, s] = await Promise.all([api.chatHealth(), api.chatSessions()]);
+      setHealth(h);
+      setSessions(s.sessions || []);
+    } catch {
+      // ignore initial error
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHealthAndSessions();
+  }, [loadHealthAndSessions]);
+
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages, streaming]);
+
+  const mentionMatch = useMemo(() => extractAtMentionQuery(input, cursorPos), [input, cursorPos]);
+
+  const mentionCandidates = useMemo(() => {
+    if (!mentionMatch) return [];
+    const q = mentionMatch.query.trim();
+    if (!q) return mdFiles.slice(0, 6);
+    return mdFiles
+      .map((f) => ({ f, score: Math.max(fuzzyScore(q, f.stem), fuzzyScore(q, f.path) * 0.9) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 6)
+      .map((x) => x.f);
+  }, [mentionMatch, mdFiles]);
+
+  const selectSession = async (nextId: string) => {
+    if (streaming) return;
+    setSessionId(nextId);
+    activeSessionRef.current = nextId;
+    if (!nextId) {
+      setMessages([]);
+      return;
+    }
+    try {
+      const res = await api.chatSessionMessages(nextId);
+      setMessages(res.messages || []);
+    } catch (err) {
+      notify(`세션 로드 실패: ${String(err)}`, 'error');
+    }
+  };
+
+  const handleDeleteSession = async () => {
+    if (!sessionId || streaming) return;
+    try {
+      await api.chatDeleteSession(sessionId);
+      setSessionId('');
+      activeSessionRef.current = '';
+      setMessages([]);
+      await loadHealthAndSessions();
+      notify('채팅 세션을 삭제했습니다.');
+    } catch (err) {
+      notify(`세션 삭제 실패: ${String(err)}`, 'error');
+    }
+  };
+
+  const toggleFolder = (folder: string) => {
+    setSelectedFolders((prev) =>
+      prev.includes(folder) ? prev.filter((f) => f !== folder) : [...prev, folder]
+    );
+  };
+
+  const insertMention = (path: string) => {
+    if (!mentionMatch) return;
+    setExplicitPaths((prev) => (prev.includes(path) ? prev : [...prev, path]));
+    const nextInput = `${input.slice(0, mentionMatch.start)}${input.slice(mentionMatch.end)}`.replace(/^\s+/, '');
+    setInput(nextInput);
+    setCursorPos(0);
+  };
+
+  const handleAbort = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (activeSessionRef.current) {
+      void api.chatAbort(activeSessionRef.current).catch(() => {});
+    }
+    setStreaming(false);
+  };
+
+  const handleSend = async () => {
+    const prompt = input.trim();
+    if (!prompt || streaming) return;
+    setInput('');
+    setStreaming(true);
+
+    const openTabs = includeOpenTabs
+      ? Array.from(new Set(collectOpenMarkdownPaths(rootPane)))
+      : [];
+
+    const tempUserId = `tmp_u_${Date.now()}`;
+    const tempAsstId = `tmp_a_${Date.now()}`;
+    const nowIso = new Date().toISOString();
+
+    setMessages((prev) => [
+      ...prev,
+      { id: tempUserId, role: 'user', content: prompt, created_at: nowIso, citations: [] },
+      { id: tempAsstId, role: 'assistant', content: '', created_at: nowIso, citations: [] },
+    ]);
+
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    try {
+      await streamChat(
+        {
+          session_id: sessionId || undefined,
+          prompt,
+          scope: {
+            folders: selectedFolders,
+            explicit_paths: explicitPaths,
+            open_tab_paths: openTabs,
+            top_k: 6,
+          },
+        },
+        {
+          onMeta: (meta) => {
+            setSessionId(meta.session_id);
+            activeSessionRef.current = meta.session_id;
+            setMessages((prev) =>
+              prev.map((m) => (m.id === tempUserId ? meta.user_message : m))
+            );
+          },
+          onCitation: (cit) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAsstId ? { ...m, citations: [...m.citations, cit] } : m
+              )
+            );
+          },
+          onToken: (delta) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAsstId ? { ...m, content: m.content + delta } : m
+              )
+            );
+          },
+          onError: (errText) => {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === tempAsstId
+                  ? { ...m, content: m.content ? `${m.content}\n\n⚠️ ${errText}` : `⚠️ ${errText}` }
+                  : m
+              )
+            );
+          },
+          onDone: (done) => {
+            setMessages((prev) =>
+              prev.map((m) => (m.id === tempAsstId ? done.message : m))
+            );
+          },
+        },
+        controller.signal
+      );
+      await loadHealthAndSessions();
+    } catch (err) {
+      if ((err as { name?: string })?.name !== 'AbortError') {
+        notify(`채팅 오류: ${String(err)}`, 'error');
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === tempAsstId && !m.content
+              ? { ...m, content: `⚠️ 오류: ${String(err)}` }
+              : m
+          )
+        );
+      }
+    } finally {
+      abortRef.current = null;
+      setStreaming(false);
+    }
+  };
+
+  const handleProposeToActiveNote = async (content: string) => {
+    if (!activeNotePath) {
+      notify('열려 있는 마크다운 노트가 없습니다.', 'error');
+      return;
+    }
+    const buf = buffers[activeNotePath];
+    const baseText = buf?.draft ?? buf?.detail.content ?? '';
+    const nextContent = `${baseText.trimEnd()}\n\n${content.trim()}\n`;
+    try {
+      await api.createProposal(activeNotePath, nextContent, 'AI 채팅 답변 반영', 'chat-gemini-cli');
+      await refreshProposalsCount();
+      notify(`Diff 제안 등록 완료: ${activeNotePath} (Ctrl+Shift+R로 검수)`);
+    } catch (err) {
+      notify(`Diff 제안 실패: ${String(err)}`, 'error');
+    }
+  };
+
+  const renderAssistantText = (msg: ChatMessage) => {
+    const citByIdx = new Map<number, ChatCitation>();
+    for (const c of msg.citations || []) citByIdx.set(c.index, c);
+    const tokens = parseInlineCitations(msg.content);
+    if (tokens.length === 0) {
+      return <span style={{ color: 'var(--text-faint)' }}>{streaming ? '답변 생성 중…' : ''}</span>;
+    }
+    return tokens.map((tok, i) => {
+      if (tok.type === 'text') return <span key={i}>{tok.value}</span>;
+      const cit = citByIdx.get(tok.index);
+      if (!cit) return <span key={i}>[{tok.index}]</span>;
+      return (
+        <button
+          key={i}
+          className="citation-chip"
+          title={`${cit.title} (${cit.path}${cit.line > 0 ? `:${cit.line}` : ''})`}
+          onMouseEnter={(e) => setHoverPreview({ target: cit.path, x: e.clientX, y: e.clientY })}
+          onMouseLeave={() => setHoverPreview(null)}
+          onClick={() => openFile(cit.path, { targetLine: cit.line > 0 ? cit.line : undefined })}
+        >
+          [{tok.index}]
+        </button>
+      );
+    });
+  };
+
+  return (
+    <div className="chat-panel">
+      {/* Top session & backend status bar */}
+      <div className="chat-topbar">
+        <select
+          className="ui-input chat-session-select"
+          value={sessionId}
+          disabled={streaming}
+          onChange={(e) => void selectSession(e.target.value)}
+        >
+          <option value="">+ 새 대화</option>
+          {sessions.map((s) => (
+            <option key={s.id} value={s.id}>
+              {s.title} ({s.message_count})
+            </option>
+          ))}
+        </select>
+        <button
+          className="icon-btn"
+          title="새 대화"
+          disabled={streaming}
+          onClick={() => void selectSession('')}
+        >
+          <Plus size={13.5} />
+        </button>
+        {sessionId && (
+          <button
+            className="icon-btn"
+            title="현재 세션 삭제"
+            disabled={streaming}
+            onClick={() => void handleDeleteSession()}
+          >
+            <Trash2 size={13} />
+          </button>
+        )}
+        <button
+          className={`chip ${health?.mode === 'cli' ? 'ok' : 'warn'}`}
+          title={health?.install_hint || '클릭하여 CLI 설정 열기'}
+          onClick={() => setModal('settings')}
+          style={{ flexShrink: 0, cursor: 'pointer' }}
+        >
+          {health?.mode === 'cli' ? 'Gemini CLI' : '로컬 RAG'}
+        </button>
+      </div>
+
+      {/* Scope filter bar */}
+      <div className="chat-scope-bar">
+        <button
+          className={`chip ${selectedFolders.length === 0 ? 'accent' : ''}`}
+          onClick={() => setSelectedFolders([])}
+        >
+          전체
+        </button>
+        {SCOPE_FOLDERS.map((f) => (
+          <button
+            key={f}
+            className={`chip ${selectedFolders.includes(f) ? 'accent' : ''}`}
+            onClick={() => toggleFolder(f)}
+          >
+            {f}
+          </button>
+        ))}
+        <button
+          className={`chip ${includeOpenTabs ? 'ok' : ''}`}
+          title="현재 열려 있는 마크다운 탭을 우선 참고"
+          onClick={() => setIncludeOpenTabs((v) => !v)}
+        >
+          열린 탭
+        </button>
+      </div>
+
+      {explicitPaths.length > 0 && (
+        <div className="chat-explicit-bar">
+          {explicitPaths.map((p) => (
+            <span key={p} className="chip accent" style={{ gap: 3 }}>
+              @{p.split('/').pop()?.replace(/\.md$/i, '')}
+              <X
+                size={11}
+                style={{ cursor: 'pointer' }}
+                onClick={() => setExplicitPaths((prev) => prev.filter((x) => x !== p))}
+              />
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* Messages */}
+      <div className="chat-thread">
+        {messages.length === 0 && (
+          <div className="insp-card" style={{ cursor: 'default', fontSize: 12, color: 'var(--text-faint)' }}>
+            <div style={{ fontWeight: 600, color: 'var(--text-normal)', marginBottom: 4 }}>
+              Stratum RAG 채팅
+            </div>
+            <div>볼트 노트를 근거로 질문하거나 `@`로 특정 노트를 지정해 물어보세요.</div>
+            {health && health.mode !== 'cli' && (
+              <div style={{ marginTop: 6, color: 'rgb(var(--color-orange-rgb))' }}>
+                현재 AI CLI 미연결 상태 (로컬 RAG 요약 폴백). 상단 `로컬 RAG` 칩을 눌러 설정할 수 있습니다.
+              </div>
+            )}
+          </div>
+        )}
+
+        {messages.map((msg) => (
+          <div key={msg.id} className={`chat-msg ${msg.role}`}>
+            <div className="chat-msg-body">
+              {msg.role === 'assistant' ? renderAssistantText(msg) : msg.content}
+            </div>
+            {msg.role === 'assistant' && msg.citations.length > 0 && (
+              <div className="chat-citations">
+                {msg.citations.map((cit) => (
+                  <button
+                    key={`${msg.id}_cit_${cit.index}`}
+                    className="citation-chip"
+                    onMouseEnter={(e) => setHoverPreview({ target: cit.path, x: e.clientX, y: e.clientY })}
+                    onMouseLeave={() => setHoverPreview(null)}
+                    onClick={() => openFile(cit.path, { targetLine: cit.line > 0 ? cit.line : undefined })}
+                  >
+                    [{cit.index}] {cit.title}
+                  </button>
+                ))}
+              </div>
+            )}
+            {msg.role === 'assistant' && msg.content && !streaming && activeNotePath && (
+              <div style={{ marginTop: 6, display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  className="chip accent"
+                  title={tx('현재 열린 노트에 Diff 제안으로 등록', 'Propose as Diff edit on active note')}
+                  onClick={() => void handleProposeToActiveNote(msg.content)}
+                >
+                  <FileDiff size={11} />
+                  {tx('현재 노트에 Diff 제안', 'Propose Diff')}
+                </button>
+              </div>
+            )}
+          </div>
+        ))}
+        <div ref={threadEndRef} />
+      </div>
+
+      {/* Input box with @mention popover */}
+      <div className="chat-input-wrap">
+        {mentionMatch && mentionCandidates.length > 0 && (
+          <div className="chat-mention-popover">
+            {mentionCandidates.map((f) => (
+              <button
+                key={f.path}
+                className="chat-mention-item"
+                onClick={() => insertMention(f.path)}
+              >
+                <span style={{ fontWeight: 600 }}>{f.stem}</span>
+                <span style={{ fontSize: 10.5, color: 'var(--text-faint)' }}>{f.category}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        <textarea
+          className="ui-input chat-textarea"
+          rows={2}
+          placeholder={tx('질문 입력… (@노트명 지정, Enter 전송)', 'Ask anything… (@note to mention, Enter to send)')}
+          value={input}
+          onChange={(e) => {
+            setInput(e.target.value);
+            setCursorPos(e.target.selectionStart ?? e.target.value.length);
+          }}
+          onClick={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? input.length)}
+          onKeyUp={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? input.length)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && !e.shiftKey) {
+              e.preventDefault();
+              void handleSend();
+            }
+          }}
+        />
+        {streaming ? (
+          <button className="ui-btn" onClick={handleAbort} title={tx('응답 중단', 'Stop response')}>
+            <Square size={12} />
+            {tx('중단', 'Stop')}
+          </button>
+        ) : (
+          <button
+            className="ui-btn primary"
+            disabled={!input.trim()}
+            onClick={() => void handleSend()}
+            title={tx('전송', 'Send')}
+          >
+            <Send size={12} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}

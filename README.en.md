@@ -1,0 +1,150 @@
+# Stratum
+
+English | [한국어](README.md)
+
+**A local-first Markdown wiki workspace built for human + AI agent collaboration** (Electron + React + Starlette + Three.js).
+
+Every piece of state — notes, AI edit proposals, handoff cards, chat logs, and automation logs — stays in **plain files (Markdown / YAML / JSON / JSONL)** with no database lock-in. Instead of letting AI silently overwrite your notes, Stratum separates **AI proposals → your edits → decision audit trail**.
+
+---
+
+## Key Features
+
+- **Markdown Editor & Vault Workspace**: CodeMirror 6 editor with live preview (GFM / KaTeX / Mermaid), wikilinks (`[[...]]`), backlinks, split panes, 4 accent palettes, and built-in **English / Korean UI toggle** (auto-detected from system locale).
+- **Unified 3D Knowledge Graph**: Three.js + `d3-force` combining XZ force layout with a **Y time axis** to explore how notes connect and evolve over time.
+- **AI Proposals & Decision Audit Trail**:
+  - AI agents submit edit proposals as `proposals/*.json` instead of silently overwriting files.
+  - Review proposals side-by-side, edit before accepting, or reject with a decision note.
+  - Keeps 3-way diffs (`Base → AI`, `AI → Final`, `Base → Final`) plus `decided_by`, `decided_at`, and `note` inside the note timeline and Chronicle.
+- **Zero-Maintenance Automation Worker (`AutomationService`)**: Background `inbox/{exam,office}` watcher with settle debounce, error isolation, and a deterministic low-risk auto-approval gate.
+- **Decision Chronicle**: Aggregates changelogs, `_LOG.md`, `past/*.md`, Git commits, and `proposal_audit` records into monthly interest shifts and one-click retrospective reports.
+- **Bundled Plugins** (`plugins/`):
+  - `chat-gemini-cli`: Local AI chat panel with inline `[1]` citations and `@` mentions (`rag-fallback` included).
+  - `exam-analyzer`: PDF extraction, grayscale compression, and draft note generation (`review needed`).
+  - `office-converter`: `.hwpx` / `.hwp` / `.docx` / `.pptx` / `.xlsx` / `.csv` → `.md` conversion.
+  - `pickle-handoff`: 5-column multi-agent handoff Kanban board backed by plain Markdown cards.
+
+---
+
+## Requirements
+
+- **Node.js** 20+ (22/24 recommended)
+- **Python** 3.11+
+- (Optional) **Git** — used for note timeline, Chronicle, and direct-edit diff tracking.
+
+---
+
+## Quick Start
+
+```bash
+# 1. Install frontend dependencies
+npm install
+
+# 2. Create a Python venv and install backend dependencies
+python -m venv .venv
+# Windows PowerShell
+.\.venv\Scripts\Activate.ps1
+# macOS / Linux
+# source .venv/bin/activate
+pip install -r requirements.txt
+
+# 3. Optional environment configuration (works with safe defaults out of the box)
+cp .env.example .env
+
+# 4. Build and launch Stratum (Electron)
+npm start
+
+# Or run in dev mode (Vite + Electron hot reload)
+npm run dev
+```
+
+You can also run backend and web frontend separately:
+
+```bash
+# Terminal 1
+npm run dev:server
+
+# Terminal 2
+npm run dev:web
+```
+
+---
+
+## Environment Variables
+
+All paths can be overridden via environment variables. See [.env.example](.env.example) for the full list.
+
+| Variable | Description | Default |
+| --- | --- | --- |
+| `STRATUM_VAULT` | Path to your Markdown vault | `~/stratum-vault` |
+| `STRATUM_PYTHON` | Python executable used by Electron | Auto-detected `.venv`, then `python`/`python3` |
+| `STRATUM_APP_DATA_DIR` | Recovery, proposals, chat, and automation logs | `%LOCALAPPDATA%/stratum` (or `~/.local/share/stratum`) |
+| `STRATUM_INBOX_DIR` | Watched `inbox` directory for automation | `<APP_DATA_DIR>/inbox` |
+| `STRATUM_HANDOFF_DIR` | Handoff Kanban card directory | `<APP_DATA_DIR>/handoff` |
+| `STRATUM_PROPOSALS_BACKUP_DIR` | Audit backup mirror for `proposals/*.json` | `<APP_DATA_DIR>/audit/proposals` |
+| `STRATUM_LOG_DIR` | Optional external RAG/MCP bridge directory | `~/.stratum/rag` |
+| `STRATUM_USE_RAG` | Set to `1` to enable external local RAG DB | `0` |
+| `STRATUM_AUTOMATION_WORKER` | Set to `0` to disable background worker | `1` |
+
+---
+
+## Project Structure
+
+```text
+obsidian-next/
+├── electron/         # Electron main/preload process & runtime.json bridge
+├── src/              # React 19 + TypeScript + Vite frontend
+│   ├── api/          # client.ts (HTTP/SSE + X-Stratum-Token) / desktop.ts (IPC boundary)
+│   ├── components/   # Editor, 3D Graph, Kanban, Chronicle, Proposal Review Modal
+│   ├── i18n/         # Zero-dependency KO/EN locale context
+│   └── state/        # Workspace state store
+├── server/           # Starlette backend API, automation worker, audit trail, chronicle
+│   └── tests/        # Isolated unittest suite
+├── plugins/          # manifest.json-based bundled plugins
+└── docs/             # Architecture & contract docs
+```
+
+---
+
+## MCP Server Setup (Claude Code / Cursor / Antigravity)
+
+Stratum ships a standalone stdio MCP server at [mcp_server/server.py](mcp_server/server.py) with **16 built-in tools** (`search_wiki`, `read_wiki_note`, `open_note`, `propose_edit`, `list_pending_reviews`, `inbox_submit`, `automation_status`, `automation_run_now`, `handoff_*`, `exam_analyze`, `office_convert`, `vault_lint`, `vault_chronicle`, `generate_chronicle_report`). It works even when the Stratum UI is closed (graceful file-mode fallback).
+
+Add this to your MCP client config:
+
+```json
+{
+  "mcpServers": {
+    "stratum": {
+      "command": "python",
+      "args": ["/path/to/obsidian-next/mcp_server/server.py"],
+      "env": {
+        "STRATUM_VAULT": "/path/to/your/markdown-vault"
+      }
+    }
+  }
+}
+```
+
+---
+
+## Testing
+
+```bash
+# Frontend unit tests (Vitest)
+npm test
+
+# Backend unit tests (unittest)
+npm run test:server
+
+# Type-check + production build (TypeScript + Vite + Electron)
+npm run build
+```
+
+Bridge tests (`test_handoff.py`, `test_stratum_bridge.py`) are automatically skipped when an optional external `stratum_bridge.py` (`STRATUM_LOG_DIR`) is not present.
+
+---
+
+## License
+
+[MIT License](LICENSE)

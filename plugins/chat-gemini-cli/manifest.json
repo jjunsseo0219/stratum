@@ -1,0 +1,12 @@
+{
+  "id": "chat-gemini-cli",
+  "name": "Gemini CLI 채팅 어댑터",
+  "version": "0.1.0",
+  "description": "agy / gemini CLI 헤드리스 워커로 볼트 RAG 채팅을 스트리밍합니다 (미설치 시 로컬 RAG 요약 폴백).",
+  "permissions": ["vault:read", "vault:write", "network", "ui:panel"],
+  "contributes": {
+    "ui": ["inspector-chat"],
+    "worker": ["chat-backend"]
+  },
+  "default_enabled": true
+}

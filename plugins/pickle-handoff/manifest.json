@@ -1,0 +1,12 @@
+{
+  "id": "pickle-handoff",
+  "name": "멀티 에이전트 핸드오프 칸반",
+  "version": "0.1.0",
+  "description": "Google Drive handoff/{from-gemini,from-pickle,done} 순수 마크다운 카드로 비동기 협업 칸반 보드를 제공합니다.",
+  "permissions": ["vault:read", "vault:write", "ui:panel"],
+  "contributes": {
+    "ui": ["kanban-tab"],
+    "worker": ["handoff-kanban"]
+  },
+  "default_enabled": true
+}

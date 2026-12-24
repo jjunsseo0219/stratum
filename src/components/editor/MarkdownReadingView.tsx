@@ -1,0 +1,182 @@
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
+import rehypeKatex from 'rehype-katex';
+import mermaid from 'mermaid';
+import { getRawFileUrl } from '../../api/client';
+import { openExternal } from '../../api/desktop';
+import { useWorkspace } from '../../state/workspaceStore';
+import { CALLOUT_META, replaceWikilinksForDisplay, resolveVaultFile } from '../../utils/markdown';
+
+let mermaidInitialized = false;
+
+function MermaidBlock({ code, theme }: { code: string; theme: 'dark' | 'light' }) {
+  const id = useId().replace(/:/g, '');
+  const [svg, setSvg] = useState<string>('');
+  const [err, setErr] = useState<string>('');
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    try {
+      if (!mermaidInitialized || true) {
+        mermaid.initialize({
+          startOnLoad: false,
+          theme: theme === 'dark' ? 'dark' : 'default',
+          securityLevel: 'strict',
+        });
+        mermaidInitialized = true;
+      }
+      mermaid
+        .render(`mm_${id}_${Math.floor(Math.random() * 10000)}`, code)
+        .then((res) => {
+          if (mountedRef.current) {
+            setSvg(res.svg);
+            setErr('');
+          }
+        })
+        .catch((e) => {
+          if (mountedRef.current) setErr(String(e));
+        });
+    } catch (e) {
+      setErr(String(e));
+    }
+    return () => {
+      mountedRef.current = false;
+    };
+  }, [code, theme, id]);
+
+  if (err) {
+    return (
+      <pre>
+        <code>{code}</code>
+      </pre>
+    );
+  }
+  return <div className="mermaid-block" dangerouslySetInnerHTML={{ __html: svg }} />;
+}
+
+export function MarkdownReadingView({ body }: { body: string }) {
+  const { files, openWikilink, setHoverPreview, theme } = useWorkspace();
+  const hoverTimer = useRef<number | null>(null);
+
+  const processed = useMemo(() => replaceWikilinksForDisplay(body), [body]);
+
+  const schedulePreview = (target: string, e: React.MouseEvent) => {
+    if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
+    const x = e.clientX;
+    const y = e.clientY;
+    hoverTimer.current = window.setTimeout(() => {
+      setHoverPreview({ target, x, y });
+    }, 260);
+  };
+
+  const cancelPreview = () => {
+    if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
+  };
+
+  return (
+    <div className="reading-view">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex]}
+        urlTransform={(url) => url}
+        components={{
+          a({ href, children, ...rest }) {
+            if (href?.startsWith('wikilink:')) {
+              const target = decodeURIComponent(href.slice('wikilink:'.length));
+              return (
+                <a
+                  href={`#${target}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    void openWikilink(target, e.ctrlKey || e.metaKey ? { split: 'row' } : undefined);
+                  }}
+                  onMouseEnter={(e) => schedulePreview(target, e)}
+                  onMouseLeave={cancelPreview}
+                >
+                  {children}
+                </a>
+              );
+            }
+            return (
+              <a
+                href={href}
+                {...rest}
+                onClick={(e) => {
+                  if (href && /^https?:\/\//i.test(href)) {
+                    e.preventDefault();
+                    void openExternal(href);
+                  }
+                }}
+              >
+                {children}
+              </a>
+            );
+          },
+          img({ src, alt }) {
+            if (!src) return null;
+            let resolvedSrc = src;
+            if (src.startsWith('wikiembed:')) {
+              const target = decodeURIComponent(src.slice('wikiembed:'.length));
+              const match = resolveVaultFile(target, files);
+              resolvedSrc = match ? getRawFileUrl(match.path) : '';
+            } else if (!/^https?:|^data:/.test(src)) {
+              const match = resolveVaultFile(src, files);
+              resolvedSrc = match ? getRawFileUrl(match.path) : src;
+            }
+            return resolvedSrc ? <img src={resolvedSrc} alt={alt || ''} loading="lazy" /> : <span>[{alt}]</span>;
+          },
+          code({ className, children, ...rest }) {
+            const match = /language-mermaid/.exec(className || '');
+            if (match) {
+              return <MermaidBlock code={String(children).trim()} theme={theme} />;
+            }
+            return (
+              <code className={className} {...rest}>
+                {children}
+              </code>
+            );
+          },
+          blockquote({ children }) {
+            // Detect Obsidian > [!TYPE] title callouts
+            const arr = Array.isArray(children) ? children : [children];
+            const firstEl = arr.find((c) => typeof c === 'object' && c !== null && 'props' in c) as
+              | React.ReactElement<{ children?: React.ReactNode }>
+              | undefined;
+            const firstText =
+              typeof firstEl?.props?.children === 'string'
+                ? firstEl.props.children
+                : Array.isArray(firstEl?.props?.children)
+                  ? String(firstEl.props.children[0] ?? '')
+                  : '';
+            const m = firstText.match(/^\[!([a-zA-Z]+)\]\s*([^\n]*)/);
+            if (m) {
+              const typeKey = m[1].toLowerCase();
+              const meta = CALLOUT_META[typeKey] || { label: m[1], colorVar: '120, 82, 238' };
+              const titleText = m[2]?.trim() || meta.label;
+              const restText = firstText.slice(m[0].length).trim();
+              const remaining = arr.filter((c) => c !== firstEl);
+              return (
+                <div
+                  className="callout-box"
+                  style={{ '--callout-rgb': meta.colorVar } as React.CSSProperties}
+                >
+                  <div className="callout-title">{titleText}</div>
+                  <div className="callout-content">
+                    {restText && <p>{restText}</p>}
+                    {remaining}
+                  </div>
+                </div>
+              );
+            }
+            return <blockquote>{children}</blockquote>;
+          },
+        }}
+      >
+        {processed}
+      </ReactMarkdown>
+    </div>
+  );
+}

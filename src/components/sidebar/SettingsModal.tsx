@@ -1,0 +1,535 @@
+import { useEffect, useState } from 'react';
+import { Bot, MessageSquare, Play, Puzzle, X } from 'lucide-react';
+import { api } from '../../api/client';
+import { useI18n } from '../../i18n';
+import { useWorkspace } from '../../state/workspaceStore';
+import type { AutomationConfig, AutomationStatusResponse, ChatHealth, PaletteId, PluginManifestSummary } from '../../types/vault';
+
+const PALETTE_OPTIONS: { id: PaletteId; label: string; labelEn: string; desc: string; descEn: string; swatch: string; sub: string }[] = [
+  { id: 'terra-amber', label: '테라 앰버', labelEn: 'Terra Amber', desc: '기본 · 지층/사암', descEn: 'Default · Sandstone', swatch: '#e09145', sub: '#c26a27' },
+  { id: 'slate-violet', label: '슬레이트 바이올렛', labelEn: 'Slate Violet', desc: '클래식 퍼플', descEn: 'Classic purple', swatch: '#8b5cf6', sub: '#a78bfa' },
+  { id: 'sage-pine', label: '세이지 파인', labelEn: 'Sage Pine', desc: '차분한 그린', descEn: 'Calm green', swatch: '#4ca87b', sub: '#72c89e' },
+  { id: 'nord-cyan', label: '노르드 시안', labelEn: 'Nord Cyan', desc: '쿨 블루/시안', descEn: 'Cool blue/cyan', swatch: '#4ea8cc', sub: '#7fd1f2' },
+];
+
+export function SettingsModal() {
+  const { locale, setLocale, tx } = useI18n();
+  const {
+    modal,
+    setModal,
+    config,
+    theme,
+    setTheme,
+    palette,
+    setPalette,
+    readableLineLength,
+    setReadableLineLength,
+    includePast,
+    setIncludePast,
+    setAutomationEnabled,
+    notify,
+  } = useWorkspace();
+
+  const [plugins, setPlugins] = useState<PluginManifestSummary[]>([]);
+  const [pluginsDir, setPluginsDir] = useState('');
+  const [pluginsLoading, setPluginsLoading] = useState(false);
+  const [chatHealth, setChatHealth] = useState<ChatHealth | null>(null);
+  const [cliCommand, setCliCommand] = useState('');
+  const [cliExtraArgs, setCliExtraArgs] = useState('');
+  const [cliModel, setCliModel] = useState('');
+  const [savingChatCfg, setSavingChatCfg] = useState(false);
+  const [autoStatus, setAutoStatus] = useState<AutomationStatusResponse | null>(null);
+  const [autoDraft, setAutoDraft] = useState<AutomationConfig | null>(null);
+  const [savingAuto, setSavingAuto] = useState(false);
+  const [runningAuto, setRunningAuto] = useState(false);
+
+  useEffect(() => {
+    if (modal !== 'settings') return;
+    let active = true;
+    setPluginsLoading(true);
+    api
+      .plugins()
+      .then((res) => {
+        if (!active) return;
+        setPlugins(res.plugins || []);
+        setPluginsDir(res.plugins_dir || '');
+      })
+      .catch((err) => {
+        if (!active) return;
+        notify(`플러그인 목록 로드 실패: ${String(err)}`, 'error');
+      })
+      .finally(() => {
+        if (active) setPluginsLoading(false);
+      });
+    api
+      .chatHealth()
+      .then((h) => {
+        if (!active) return;
+        setChatHealth(h);
+        setCliCommand(h.command || '');
+        setCliExtraArgs((h.extra_args || []).join(' '));
+        setCliModel(h.model || '');
+      })
+      .catch(() => {
+        if (active) setChatHealth(null);
+      });
+    api
+      .automationStatus(10)
+      .then((st) => {
+        if (!active) return;
+        setAutoStatus(st);
+        setAutoDraft(st.config);
+        setAutomationEnabled(Boolean(st.config.enabled));
+      })
+      .catch(() => {
+        if (active) setAutoStatus(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [modal, notify, setAutomationEnabled]);
+
+  const handleSaveAutomation = async () => {
+    if (!autoDraft) return;
+    setSavingAuto(true);
+    try {
+      const updated = await api.automationUpdateConfig(autoDraft);
+      setAutoStatus(updated);
+      setAutoDraft(updated.config);
+      setAutomationEnabled(Boolean(updated.config.enabled));
+      notify(`자동화 설정 저장 완료 (${updated.config.enabled ? 'ON' : 'OFF'})`);
+    } catch (err) {
+      notify(`자동화 설정 저장 실패: ${String(err)}`, 'error');
+    } finally {
+      setSavingAuto(false);
+    }
+  };
+
+  const handleRunAutomationNow = async () => {
+    setRunningAuto(true);
+    try {
+      const res = await api.automationRunNow(true);
+      setAutoStatus(res.status);
+      setAutoDraft(res.status.config);
+      const c = res.cycle as Record<string, number>;
+      notify(
+        `자동화 1회 실행 완료 — 시험지 ${c.exams_analyzed ?? 0} · 문서 ${c.office_converted ?? 0} · 자동승인 ${c.proposals_auto_approved ?? 0}`
+      );
+    } catch (err) {
+      notify(`자동화 실행 실패: ${String(err)}`, 'error');
+    } finally {
+      setRunningAuto(false);
+    }
+  };
+
+  const handleSaveChatConfig = async () => {
+    setSavingChatCfg(true);
+    try {
+      const extraArgs = cliExtraArgs
+        .split(/\s+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const updated = await api.chatUpdateConfig({
+        cli_command: cliCommand.trim(),
+        extra_args: extraArgs,
+        model: cliModel.trim(),
+      });
+      setChatHealth(updated);
+      notify(`AI 채팅 CLI 설정 저장 완료 (${updated.mode === 'cli' ? 'CLI 연결됨' : '로컬 RAG 폴백'})`);
+    } catch (err) {
+      notify(`AI 채팅 CLI 설정 저장 실패: ${String(err)}`, 'error');
+    } finally {
+      setSavingChatCfg(false);
+    }
+  };
+
+  if (modal !== 'settings') return null;
+
+  const handleTogglePlugin = async (plugin: PluginManifestSummary, nextEnabled: boolean) => {
+    try {
+      const res = await api.togglePlugin(plugin.id, nextEnabled);
+      setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? res.plugin : p)));
+      notify(`${plugin.name} ${nextEnabled ? '활성화' : '비활성화'} 완료`);
+    } catch (err) {
+      notify(`플러그인 상태 변경 실패: ${String(err)}`, 'error');
+    }
+  };
+
+  return (
+    <div className="modal-backdrop center" onClick={() => setModal(null)}>
+      <div className="modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <strong style={{ fontSize: 15 }}>{tx('Stratum 설정', 'Stratum Settings')}</strong>
+          <button className="icon-btn" onClick={() => setModal(null)}>
+            <X size={16} />
+          </button>
+        </div>
+        <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 14, fontSize: 13 }}>
+          <div className="insp-card" style={{ cursor: 'default' }}>
+            <div className="insp-card-title">{tx('연결된 볼트 정보', 'Connected Vault')}</div>
+            <div className="insp-card-sub">{tx('경로', 'Path')}: {config?.vault_root}</div>
+            <div className="insp-card-sub">
+              {tx('로컬 AI 엔진', 'Local AI Engine')}: {config?.use_real_rag ? tx('EmbeddingGemma 2 + Hybrid RRF (연결됨)', 'EmbeddingGemma 2 + Hybrid RRF (connected)') : tx('키워드 폴백 모드', 'Keyword fallback mode')}
+            </div>
+            <div className="insp-card-sub">
+              {tx('`.obsidian` 호환', '`.obsidian` compat')}: {tx('인라인 제목', 'Inline title')} {config?.showInlineTitle ? 'ON' : 'OFF'} · {tx('링크 자동갱신', 'Auto-update links')} {config?.alwaysUpdateLinks ? 'ON' : 'OFF'} · {tx('`_sub` 숨김', 'Hide `_sub`')} {config?.hideSubFolders ? 'ON' : 'OFF'}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>{tx('언어 (Language)', 'Language')}</div>
+              <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>{tx('인터페이스 표시 언어 전환', 'Switch interface language')}</div>
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button className={`ui-btn ${locale === 'ko' ? 'primary' : ''}`} onClick={() => setLocale('ko')}>한국어</button>
+              <button className={`ui-btn ${locale === 'en' ? 'primary' : ''}`} onClick={() => setLocale('en')}>English</button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>{tx('테마', 'Theme')}</div>
+              <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>{tx('다크/라이트 모드 전환', 'Switch between dark and light mode')}</div>
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button className={`ui-btn ${theme === 'dark' ? 'primary' : ''}`} onClick={() => setTheme('dark')}>Dark</button>
+              <button className={`ui-btn ${theme === 'light' ? 'primary' : ''}`} onClick={() => setTheme('light')}>Light</button>
+            </div>
+          </div>
+
+          <div>
+            <div style={{ fontWeight: 600, marginBottom: 4 }}>{tx('컬러 팔레트', 'Color Palette')}</div>
+            <div style={{ fontSize: 12, color: 'var(--text-faint)', marginBottom: 8 }}>{tx('Stratum 포인트 컬러 4종 (기본: 테라 앰버)', '4 Stratum accent palettes (Default: Terra Amber)')}</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 }}>
+              {PALETTE_OPTIONS.map((opt) => {
+                const active = palette === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`ui-btn ${active ? 'primary' : ''}`}
+                    onClick={() => setPalette(opt.id)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'flex-start',
+                      gap: 10,
+                      padding: '8px 10px',
+                      textAlign: 'left',
+                      background: active ? 'var(--color-accent-soft)' : 'var(--bg-surface)',
+                      borderColor: active ? 'var(--color-accent-border)' : 'var(--border-normal)',
+                      color: active ? 'var(--text-bright)' : 'var(--text-normal)',
+                    }}
+                  >
+                    <span
+                      style={{
+                        width: 18,
+                        height: 18,
+                        borderRadius: 999,
+                        background: `linear-gradient(135deg, ${opt.swatch}, ${opt.sub})`,
+                        boxShadow: active ? `0 0 0 2px var(--bg-surface), 0 0 0 3.5px ${opt.swatch}` : 'inset 0 0 0 1px rgba(255,255,255,0.2)',
+                        flexShrink: 0,
+                      }}
+                    />
+                    <span style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 600, lineHeight: 1.2 }}>{tx(opt.label, opt.labelEn)}</span>
+                      <span style={{ fontSize: 11, color: 'var(--text-faint)', lineHeight: 1.3 }}>{tx(opt.desc, opt.descEn)}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>{tx('읽기 편한 줄 길이 (Readable Line Length)', 'Readable Line Length')}</div>
+              <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>{tx('본문 최대 폭을 720px로 중앙 정렬', 'Center editor content at max 720px width')}</div>
+            </div>
+            <input type="checkbox" checked={readableLineLength} onChange={(e) => setReadableLineLength(e.target.checked)} />
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>{tx('past/ 아카이브 폴더 표시', 'Show past/ archive folder')}</div>
+              <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>{tx('과거 개정판 보관 문서를 탐색기와 검색에 포함', 'Include archived revisions in Explorer and Search')}</div>
+            </div>
+            <input type="checkbox" checked={includePast} onChange={(e) => setIncludePast(e.target.checked)} />
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6, gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                <Bot size={14} style={{ color: 'var(--color-lavender)' }} />
+                <span>{tx('무관리 자동화 (Background Worker)', 'Zero-Maintenance Automation (Background Worker)')}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span className={`chip ${autoDraft?.enabled ? 'ok' : 'warn'}`}>
+                  {autoStatus?.worker_running && autoDraft?.enabled
+                    ? tx('감시 중', 'Watching')
+                    : autoDraft?.enabled
+                      ? tx('활성', 'Enabled')
+                      : tx('중지됨', 'Stopped')}
+                </span>
+                <button
+                  className="ui-btn"
+                  style={{ padding: '3px 8px', fontSize: 11.5 }}
+                  disabled={runningAuto}
+                  onClick={() => void handleRunAutomationNow()}
+                >
+                  <Play size={11} />
+                  {runningAuto ? '실행 중…' : '지금 1회 실행'}
+                </button>
+              </div>
+            </div>
+            {autoDraft ? (
+              <div className="insp-card" style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12.5, fontWeight: 600 }}>
+                  <span>자동화 마스터 ON/OFF</span>
+                  <input
+                    type="checkbox"
+                    checked={autoDraft.enabled}
+                    onChange={(e) => setAutoDraft({ ...autoDraft, enabled: e.target.checked })}
+                  />
+                </label>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '6px 12px', fontSize: 12 }}>
+                  <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>inbox/exam 자동 분석</span>
+                    <input
+                      type="checkbox"
+                      checked={autoDraft.auto_process_exam}
+                      onChange={(e) => setAutoDraft({ ...autoDraft, auto_process_exam: e.target.checked })}
+                    />
+                  </label>
+                  <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>inbox/office 자동 변환</span>
+                    <input
+                      type="checkbox"
+                      checked={autoDraft.auto_process_office}
+                      onChange={(e) => setAutoDraft({ ...autoDraft, auto_process_office: e.target.checked })}
+                    />
+                  </label>
+                  <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>시험지 분석 자동 확정</span>
+                    <input
+                      type="checkbox"
+                      checked={autoDraft.auto_approve_exams}
+                      onChange={(e) => setAutoDraft({ ...autoDraft, auto_approve_exams: e.target.checked })}
+                    />
+                  </label>
+                  <label style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>저위험 AI 제안 자동 승인</span>
+                    <input
+                      type="checkbox"
+                      checked={autoDraft.auto_approve_low_risk_proposals}
+                      onChange={(e) => setAutoDraft({ ...autoDraft, auto_approve_low_risk_proposals: e.target.checked })}
+                    />
+                  </label>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6, alignItems: 'end' }}>
+                  <label style={{ fontSize: 11.5, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span>감시 주기(초)</span>
+                    <input
+                      className="ui-input"
+                      type="number"
+                      min={1}
+                      max={300}
+                      value={autoDraft.poll_interval_sec}
+                      onChange={(e) => setAutoDraft({ ...autoDraft, poll_interval_sec: Number(e.target.value) || 5 })}
+                    />
+                  </label>
+                  <label style={{ fontSize: 11.5, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span>최대 추가 줄</span>
+                    <input
+                      className="ui-input"
+                      type="number"
+                      min={0}
+                      max={2000}
+                      value={autoDraft.max_auto_approve_added_lines}
+                      onChange={(e) => setAutoDraft({ ...autoDraft, max_auto_approve_added_lines: Number(e.target.value) || 0 })}
+                    />
+                  </label>
+                  <label style={{ fontSize: 11.5, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span>최대 삭제 줄</span>
+                    <input
+                      className="ui-input"
+                      type="number"
+                      min={0}
+                      max={500}
+                      value={autoDraft.max_auto_approve_removed_lines}
+                      onChange={(e) => setAutoDraft({ ...autoDraft, max_auto_approve_removed_lines: Number(e.target.value) || 0 })}
+                    />
+                  </label>
+                  <label style={{ fontSize: 11.5, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span>오피스 카테고리</span>
+                    <select
+                      className="ui-input"
+                      value={autoDraft.office_default_category}
+                      onChange={(e) => setAutoDraft({ ...autoDraft, office_default_category: e.target.value })}
+                    >
+                      {['수행평가', '내신', '학생자치', '프로젝트', '인사이트'].map((c) => (
+                        <option key={c} value={c}>{c}/</option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 11, color: 'var(--text-faint)' }}>
+                    최근 실행: {autoStatus?.last_run_at ? autoStatus.last_run_at.replace('T', ' ').slice(0, 19) : '아직 없음'}
+                  </span>
+                  <button
+                    className="ui-btn primary"
+                    disabled={savingAuto}
+                    onClick={() => void handleSaveAutomation()}
+                  >
+                    자동화 설정 저장
+                  </button>
+                </div>
+                {(autoStatus?.recent_events?.length ?? 0) > 0 && (
+                  <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-muted)' }}>최근 자동화 로그</div>
+                    {autoStatus!.recent_events.slice(0, 5).map((ev, idx) => (
+                      <div key={idx} style={{ fontSize: 11, color: ev.kind === 'error' ? '#f87171' : 'var(--text-faint)', display: 'flex', gap: 6, minWidth: 0 }}>
+                        <span style={{ flexShrink: 0 }}>{ev.ts.slice(11, 19)}</span>
+                        <span style={{ flexShrink: 0, fontWeight: 600 }}>{ev.kind}</span>
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {ev.target} — {ev.detail}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="insp-card" style={{ cursor: 'default', fontSize: 12, color: 'var(--text-faint)' }}>
+                자동화 상태를 불러오는 중...
+              </div>
+            )}
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                <MessageSquare size={14} style={{ color: 'var(--color-lavender)' }} />
+                <span>AI 채팅 CLI (chat-gemini-cli)</span>
+              </div>
+              <span className={`chip ${chatHealth?.mode === 'cli' ? 'ok' : 'warn'}`}>
+                {chatHealth?.mode === 'cli' ? 'CLI 연결됨' : '로컬 RAG 폴백'}
+              </span>
+            </div>
+            <div className="insp-card" style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div className="insp-card-sub">
+                감지된 실행 파일: {chatHealth?.detected_cli || '없음 (자동 탐색: gemini, agy)'}
+              </div>
+              {chatHealth?.mode !== 'cli' && chatHealth?.install_hint && (
+                <div style={{ fontSize: 11.5, color: 'rgb(var(--color-orange-rgb))' }}>
+                  {chatHealth.install_hint}
+                </div>
+              )}
+              <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                <span>CLI 실행 경로 (비우면 자동 감지)</span>
+                <input
+                  className="ui-input"
+                  placeholder="예: gemini 또는 C:\path\to\gemini.cmd"
+                  value={cliCommand}
+                  onChange={(e) => setCliCommand(e.target.value)}
+                />
+              </label>
+              <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                <span>추가 인자 (공백 구분, 필요 시 `{'{prompt}'}` 플레이스홀더 사용)</span>
+                <input
+                  className="ui-input"
+                  placeholder="예: --sandbox 또는 -p {prompt}"
+                  value={cliExtraArgs}
+                  onChange={(e) => setCliExtraArgs(e.target.value)}
+                />
+              </label>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
+                <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3, flex: 1 }}>
+                  <span>모델명 (선택)</span>
+                  <input
+                    className="ui-input"
+                    placeholder="예: gemini-2.5-pro"
+                    value={cliModel}
+                    onChange={(e) => setCliModel(e.target.value)}
+                  />
+                </label>
+                <button
+                  className="ui-btn primary"
+                  disabled={savingChatCfg}
+                  onClick={() => void handleSaveChatConfig()}
+                >
+                  저장
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, marginBottom: 4 }}>
+              <Puzzle size={14} style={{ color: 'var(--color-lavender)' }} />
+              <span>플러그인 (plugins/)</span>
+            </div>
+            {pluginsDir && (
+              <div style={{ fontSize: 11.5, color: 'var(--text-faint)', marginBottom: 8 }}>
+                경로: {pluginsDir}
+              </div>
+            )}
+            {pluginsLoading ? (
+              <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>플러그인 목록을 불러오는 중...</div>
+            ) : plugins.length === 0 ? (
+              <div className="insp-card" style={{ cursor: 'default', fontSize: 12, color: 'var(--text-faint)' }}>
+                설치된 플러그인이 없습니다. `plugins/&lt;id&gt;/manifest.json`을 추가하면 여기에 표시됩니다.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                {plugins.map((p) => (
+                  <div
+                    key={p.id}
+                    className="insp-card"
+                    style={{
+                      cursor: 'default',
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'flex-start',
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div className="insp-card-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <span>{p.name}</span>
+                        {p.version && <span className="chip">{p.version}</span>}
+                        {!p.valid && <span className="chip" style={{ color: '#f87171', borderColor: '#7f1d1d' }}>오류</span>}
+                      </div>
+                      {p.description && <div className="insp-card-sub">{p.description}</div>}
+                      {p.permissions.length > 0 && (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+                          {p.permissions.map((perm) => (
+                            <span key={perm} className="chip">
+                              {perm}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {!p.valid && p.error && (
+                        <div style={{ fontSize: 11.5, color: '#f87171', marginTop: 4 }}>{p.error}</div>
+                      )}
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={p.enabled}
+                      disabled={!p.valid}
+                      onChange={(e) => void handleTogglePlugin(p, e.target.checked)}
+                      title={p.valid ? '플러그인 활성화/비활성화' : p.error}
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
