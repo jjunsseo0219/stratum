@@ -20,7 +20,7 @@ import type {
 import { extractAtMentionQuery, parseInlineCitations } from '../../utils/chatCitations';
 import { fuzzyScore } from '../../utils/markdown';
 
-const SCOPE_FOLDERS = ['내신', '수행평가', '학생자치', '프로젝트', '인사이트'];
+const SCOPE_FOLDERS_FALLBACK: string[] = [];
 
 function collectOpenMarkdownPaths(node: PaneNode): string[] {
   if (node.type === 'leaf') {
@@ -37,6 +37,7 @@ function collectOpenMarkdownPaths(node: PaneNode): string[] {
 export function AiChatPanel() {
   const { tx } = useI18n();
   const {
+    config,
     files,
     rootPane,
     activeNotePath,
@@ -338,7 +339,7 @@ export function AiChatPanel() {
         >
           전체
         </button>
-        {SCOPE_FOLDERS.map((f) => (
+        {(config?.categories?.length ? config.categories : SCOPE_FOLDERS_FALLBACK).map((f) => (
           <button
             key={f}
             className={`chip ${selectedFolders.includes(f) ? 'accent' : ''}`}

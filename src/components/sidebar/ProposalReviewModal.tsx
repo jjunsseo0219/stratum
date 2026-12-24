@@ -25,7 +25,7 @@ import type {
 type ModalSection = 'proposals' | 'exams' | 'office';
 type FilterStatus = ProposalStatus | 'all';
 type ExamFilterStatus = 'review_needed' | 'queued' | 'approved' | 'all';
-const OFFICE_CATEGORIES = ['수행평가', '내신', '학생자치', '프로젝트', '인사이트'];
+const OFFICE_CATEGORIES_FALLBACK = ['notes'];
 
 const STATUS_LABEL: Record<ProposalStatus, string> = {
   pending: '대기중',
@@ -68,6 +68,7 @@ const RISK_CLASS: Record<string, string> = {
 export function ProposalReviewModal() {
   const { tx } = useI18n();
   const {
+    config,
     modal,
     setModal,
     openFile,
@@ -108,7 +109,8 @@ export function ProposalReviewModal() {
   const [officeHealth, setOfficeHealth] = useState<OfficeHealth | null>(null);
   const [officeItems, setOfficeItems] = useState<InboxItem[]>([]);
   const [officePathInput, setOfficePathInput] = useState('');
-  const [officeCategory, setOfficeCategory] = useState('수행평가');
+  const officeCategories = config?.categories?.length ? config.categories : OFFICE_CATEGORIES_FALLBACK;
+  const [officeCategory, setOfficeCategory] = useState(officeCategories[0] || 'notes');
   const [officeBusy, setOfficeBusy] = useState(false);
 
   const fetchList = useCallback(
@@ -835,7 +837,7 @@ export function ProposalReviewModal() {
                   onChange={(e) => setOfficeCategory(e.target.value)}
                   title="변환 노트 저장 카테고리"
                 >
-                  {OFFICE_CATEGORIES.map((c) => <option key={c} value={c}>{c}/</option>)}
+                  {officeCategories.map((c) => <option key={c} value={c}>{c}/</option>)}
                 </select>
               </div>
               <button className="ui-btn" disabled={officeBusy} onClick={() => void handleOfficeScan()}>

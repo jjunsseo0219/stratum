@@ -308,7 +308,7 @@ class VaultService:
             "foldIndent": bool(app_cfg.get("foldIndent", True)),
             "alwaysUpdateLinks": bool(app_cfg.get("alwaysUpdateLinks", True)),
             "hideSubFolders": hide_sub_folders,
-            "categories": list(config.STANDARD_CATEGORIES),
+            "categories": list(config.get_vault_categories()),
             "categoryColors": config.CATEGORY_COLORS,
             "graph": {
                 "showTags": bool(graph_cfg.get("showTags", True)),
@@ -440,9 +440,7 @@ class VaultService:
                 continue
             fm, body, has_fm = parse_frontmatter(raw)
             title = str(fm.get("title") or fp.stem).strip()
-            cat = str(fm.get("category") or "").strip()
-            if cat not in config.STANDARD_CATEGORIES:
-                cat = config.infer_category(rel)
+            cat = str(fm.get("category") or "").strip() or config.infer_category(rel)
             tags = normalize_tags(fm, body)
             summary = extract_summary(fm, body)
             stem_key = fp.stem.lower()
@@ -455,7 +453,7 @@ class VaultService:
                 "stem": fp.stem,
                 "title": title,
                 "category": cat,
-                "color": config.CATEGORY_COLORS.get(cat, "#737373"),
+                "color": config.get_category_color(cat),
                 "tags": tags,
                 "summary": summary,
                 "frontmatter": fm,

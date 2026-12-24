@@ -441,7 +441,7 @@ export function SettingsModal() {
                             value={autoDraft.office_default_category}
                             onChange={(e) => setAutoDraft({ ...autoDraft, office_default_category: e.target.value })}
                           >
-                            {['수행평가', '내신', '학생자치', '프로젝트', '인사이트'].map((c) => (
+                            {(config?.categories?.length ? config.categories : [autoDraft.office_default_category]).map((c) => (
                               <option key={c} value={c}>{c}/</option>
                             ))}
                           </select>

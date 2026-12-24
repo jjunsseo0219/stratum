@@ -281,7 +281,9 @@ def _render_retrospective_markdown(data: dict[str, Any]) -> str:
 
     monthly: list[dict[str, Any]] = data.get("monthly_trends") or []
     if monthly:
-        all_cats = [c for c in ("프로젝트", "내신", "수행평가", "학생자치", "인사이트", "기타") if any(c in m["by_category"] for m in monthly)]
+        preferred = list(config.get_vault_categories())
+        present = {c for m in monthly for c in m["by_category"]}
+        all_cats = [c for c in preferred if c in present] + sorted(c for c in present if c not in preferred)
         if not all_cats:
             all_cats = sorted({c for m in monthly for c in m["by_category"]})
         header = "| 월 | 총계 | " + " | ".join(all_cats) + " | 주요 태그 |"

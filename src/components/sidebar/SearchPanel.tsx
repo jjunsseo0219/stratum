@@ -65,7 +65,7 @@ export function SearchPanel() {
     notify(tx(`3D 그래프에서 검색 결과 ${paths.length}건을 강조 표시했습니다.`, `Highlighted ${paths.length} search results in 3D graph.`));
   };
 
-  const categories = ['전체', ...(config?.categories || ['내신', '수행평가', '학생자치', '프로젝트', '인사이트'])];
+  const categories = ['전체', ...(config?.categories || [])];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
@@ -103,7 +103,7 @@ export function SearchPanel() {
               className={`chip ${category === cat ? 'active' : ''}`}
               onClick={() => setCategory(cat)}
             >
-              {cat}
+              {cat === '전체' ? tx('전체', 'All') : cat}
             </button>
           ))}
         </div>

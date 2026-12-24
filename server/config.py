@@ -76,16 +76,54 @@ SKIP_DIRS = {
     "대화기록",
 }
 
-STANDARD_CATEGORIES = ("내신", "수행평가", "학생자치", "프로젝트", "인사이트")
+_FALLBACK_CATEGORY_PALETTE = (
+    "#e09145",
+    "#f4c38d",
+    "#d6d3d1",
+    "#a8a29e",
+    "#9c826b",
+    "#8e9aaf",
+    "#7fa99b",
+)
 
 CATEGORY_COLORS = {
-    "프로젝트": "#e09145",
-    "인사이트": "#f4c38d",
-    "내신": "#d6d3d1",
-    "수행평가": "#a8a29e",
-    "학생자치": "#9c826b",
     "기타": "#78716c",
+    "General": "#78716c",
 }
+
+
+def get_vault_categories(vault_root: Path | None = None) -> tuple[str, ...]:
+    """Return categories from STRATUM_CATEGORIES env override or top-level vault folders."""
+    env_raw = os.environ.get("STRATUM_CATEGORIES", "").strip()
+    if env_raw:
+        return tuple(dict.fromkeys(c.strip() for c in env_raw.split(",") if c.strip()))
+    root = (vault_root or VAULT_ROOT).resolve()
+    if not root.is_dir():
+        return ()
+    ignored = SKIP_DIRS | {"past"}
+    cats: list[str] = []
+    try:
+        for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+            if not entry.is_dir():
+                continue
+            name = entry.name
+            if name in ignored or name.startswith((".", "_")):
+                continue
+            cats.append(name)
+    except OSError:
+        return ()
+    return tuple(cats)
+
+
+def get_category_color(category: str) -> str:
+    """Return a deterministic Stratum palette color for any category name."""
+    if category in CATEGORY_COLORS:
+        return CATEGORY_COLORS[category]
+    idx = sum(ord(ch) for ch in (category or "")) % len(_FALLBACK_CATEGORY_PALETTE)
+    return _FALLBACK_CATEGORY_PALETTE[idx]
+
+
+STANDARD_CATEGORIES = get_vault_categories()
 
 SENSITIVE_KEYWORDS = ("2fa", "비밀번호", "password", "secret", "credential", "백업_코드")
 
@@ -131,6 +169,6 @@ def is_sensitive_name(filename: str) -> bool:
 
 def infer_category(rel_posix: str) -> str:
     top = rel_posix.split("/", 1)[0] if "/" in rel_posix else ""
-    if top in STANDARD_CATEGORIES:
-        return top
-    return "기타"
+    if not top or top.startswith((".", "_")) or top in SKIP_DIRS or top == "past":
+        return "기타"
+    return top

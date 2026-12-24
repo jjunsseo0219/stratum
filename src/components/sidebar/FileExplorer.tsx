@@ -37,13 +37,7 @@ export function FileExplorer() {
 
   const [filter, setFilter] = useState('');
   const [sortBy, setSortBy] = useState<'name' | 'mtime'>('name');
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({
-    내신: true,
-    수행평가: true,
-    학생자치: true,
-    프로젝트: true,
-    인사이트: true,
-  });
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; node: VaultFileNode } | null>(null);
   const desktopEnabled = isDesktopApp();
 

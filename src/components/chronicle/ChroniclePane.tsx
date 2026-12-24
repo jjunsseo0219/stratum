@@ -20,7 +20,7 @@ const PERIOD_OPTIONS: { id: string; label: string }[] = [
   { id: '30d', label: '최근 30일' },
 ];
 
-const CATEGORY_OPTIONS = ['전체', '프로젝트', '내신', '수행평가', '학생자치', '인사이트', '기타'];
+const CATEGORY_OPTIONS_FALLBACK = ['전체'];
 
 const SOURCE_OPTIONS: { id: 'all' | ChronicleSource; label: string }[] = [
   { id: 'all', label: '전체 출처' },
@@ -50,7 +50,11 @@ const CAT_COLORS: Record<string, string> = {
 
 export function ChroniclePane() {
   const { tx } = useI18n();
-  const { openFile, refreshTree, notify } = useWorkspace();
+  const { openFile, refreshTree, notify, config } = useWorkspace();
+  const categoryOptions = useMemo(
+    () => (config?.categories?.length ? ['전체', ...config.categories, '기타'] : CATEGORY_OPTIONS_FALLBACK),
+    [config?.categories]
+  );
 
   const [period, setPeriod] = useState('all');
   const [category, setCategory] = useState('전체');
@@ -160,9 +164,9 @@ export function ChroniclePane() {
             onChange={(e) => setCategory(e.target.value)}
             title="카테고리 필터"
           >
-            {CATEGORY_OPTIONS.map((c) => (
+            {categoryOptions.map((c) => (
               <option key={c} value={c}>
-                {c}
+                {c === '전체' ? tx('전체', 'All') : c}
               </option>
             ))}
           </select>

@@ -174,7 +174,10 @@ class GraphBridge:
         for d in docs_raw:
             by_cat[d["category"]].append(d)
 
-        cat_order = [c for c in ("프로젝트", "내신", "수행평가", "학생자치", "인사이트", "기타") if c in by_cat]
+        preferred = list(config.get_vault_categories())
+        cat_order = [c for c in preferred if c in by_cat] + sorted(
+            c for c in by_cat if c not in preferred
+        )
         cat_count = max(1, len(cat_order))
         ring_r = 10.5
         cat_centers: list[dict[str, Any]] = []
