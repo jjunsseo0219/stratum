@@ -6,6 +6,8 @@ AI 에이전트가 함께 읽고·제안하고·검증하는 로컬 마크다운
 
 Stratum은 모든 상태(노트, 변경 제안, 핸드오프 카드, 채팅 로그, 자동화 로그)를 **순수 파일(Markdown / YAML / JSON / JSONL)** 로 유지하며, 사람의 수동 개입을 최소화하는 **자동화 워커 · 결정 감사 로그(Decision Audit Trail) · 의사결정 연대기(Chronicle) · 3D 지식 그래프**를 하나로 통합합니다.
 
+![Stratum 통합 3D 시간축 지식 그래프](assets/stratum-3d-graph.jpg)
+
 ---
 
 ## 주요 기능

@@ -6,6 +6,8 @@ English | [한국어](README.md)
 
 Every piece of state — notes, AI edit proposals, handoff cards, chat logs, and automation logs — stays in **plain files (Markdown / YAML / JSON / JSONL)** with no database lock-in. Instead of letting AI silently overwrite your notes, Stratum separates **AI proposals → your edits → decision audit trail**.
 
+![Stratum Unified 3D Time-Axis Knowledge Graph](assets/stratum-3d-graph.jpg)
+
 ---
 
 ## Key Features
