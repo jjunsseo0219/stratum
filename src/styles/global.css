@@ -399,13 +399,14 @@ select {
   align-items: center;
   gap: 6px;
   padding: 0 10px 0 12px;
+  flex: 1 1 0;
   max-width: var(--tab-max-width);
-  min-width: 90px;
+  min-width: 110px;
+  overflow: hidden;
   font-size: 12.5px;
   color: var(--text-muted);
   border-right: 1px solid var(--border-subtle);
   cursor: pointer;
-  flex-shrink: 0;
   transition: background 0.1s, color 0.1s;
 }
 .pane-tab:hover {
@@ -426,6 +427,7 @@ select {
 .pane-tab-close {
   width: 18px;
   height: 18px;
+  flex-shrink: 0;
   border-radius: 4px;
   display: inline-flex;
   align-items: center;
