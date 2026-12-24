@@ -28,6 +28,7 @@ Every piece of state — notes, AI edit proposals, handoff cards, chat logs, and
 
 ## Requirements
 
+- **OS**: **Verified on Windows** (`macOS` / `Linux` are currently untested — issue reports and PRs welcome)
 - **Node.js** 20+ (22/24 recommended)
 - **Python** 3.11+
 - (Optional) **Git** — used for note timeline, Chronicle, and direct-edit diff tracking.
