@@ -30,6 +30,7 @@ export function SettingsModal() {
     includePast,
     setIncludePast,
     setAutomationEnabled,
+    setPluginEnabledLocal,
     notify,
   } = useWorkspace();
 
@@ -152,6 +153,7 @@ export function SettingsModal() {
     try {
       const res = await api.togglePlugin(plugin.id, nextEnabled);
       setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? res.plugin : p)));
+      setPluginEnabledLocal(plugin.id, Boolean(res.plugin.valid && res.plugin.enabled));
       notify(`${plugin.name} ${nextEnabled ? '활성화' : '비활성화'} 완료`);
     } catch (err) {
       notify(`플러그인 상태 변경 실패: ${String(err)}`, 'error');

@@ -149,7 +149,15 @@ export function RightInspector() {
     setSearchSeedQuery,
     setRightOpen,
     setTimelineTarget,
+    isPluginEnabled,
   } = useWorkspace();
+  const chatPluginEnabled = isPluginEnabled('chat-gemini-cli');
+
+  useEffect(() => {
+    if (!chatPluginEnabled && rightMode === 'chat') {
+      setRightMode('backlinks');
+    }
+  }, [chatPluginEnabled, rightMode, setRightMode]);
 
   const activeNotePath = inspectedNotePath;
 
@@ -189,7 +197,7 @@ export function RightInspector() {
     { id: 'outgoing', label: tx('나가는 링크', 'Outgoing Links'), icon: <Link2 size={13.5} /> },
     { id: 'local-graph', label: tx('로컬 그래프', 'Local Graph'), icon: <Network size={13.5} /> },
     { id: 'timeline', label: tx('문서 연대기', 'Note Timeline'), icon: <History size={13.5} /> },
-    { id: 'chat', label: tx('AI 채팅', 'AI Chat'), icon: <MessageSquare size={13.5} /> },
+    ...(chatPluginEnabled ? [{ id: 'chat' as RightPanelMode, label: tx('AI 채팅', 'AI Chat'), icon: <MessageSquare size={13.5} /> }] : []),
     { id: 'ai', label: tx('AI 추천', 'AI Suggest'), icon: <Sparkles size={13.5} /> },
     { id: 'outline', label: tx('개요', 'Outline'), icon: <List size={13.5} /> },
     { id: 'tags', label: tx('태그', 'Tags'), icon: <Tag size={13.5} /> },

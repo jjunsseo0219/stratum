@@ -179,6 +179,9 @@ interface WorkspaceContextValue {
   queuedInboxCount: number;
   automationEnabled: boolean;
   setAutomationEnabled: (v: boolean) => void;
+  enabledPlugins: Record<string, boolean>;
+  isPluginEnabled: (id: string) => boolean;
+  setPluginEnabledLocal: (id: string, enabled: boolean) => void;
 
   graphHighlightPaths: string[];
   setGraphHighlightPaths: (paths: string[]) => void;
@@ -317,6 +320,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [handoffVersion, setHandoffVersion] = useState(0);
   const [queuedInboxCount, setQueuedInboxCount] = useState(0);
   const [automationEnabled, setAutomationEnabled] = useState(true);
+  const [enabledPlugins, setEnabledPlugins] = useState<Record<string, boolean>>({});
+  const isPluginEnabled = useCallback(
+    (id: string) => enabledPlugins[id] ?? true,
+    [enabledPlugins]
+  );
+  const setPluginEnabledLocal = useCallback((id: string, enabled: boolean) => {
+    setEnabledPlugins((prev) => ({ ...prev, [id]: enabled }));
+  }, []);
   const [jumpRequest, setJumpRequest] = useState<{ path: string; line: number; nonce: number } | null>(null);
   const [editorInsertRequest, setEditorInsertRequest] = useState<{ path: string; text: string; nonce: number } | null>(null);
   const [lastMarkdownPath, setLastMarkdownPath] = useState<string | null>(null);
@@ -523,6 +534,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         setTree(t);
         void refreshGitStatus();
         void refreshHealth();
+        void api
+          .plugins()
+          .then((res) => {
+            if (!mounted) return;
+            const map: Record<string, boolean> = {};
+            for (const p of res.plugins || []) {
+              map[p.id] = Boolean(p.valid && p.enabled);
+            }
+            setEnabledPlugins(map);
+          })
+          .catch(() => {
+            // keep default visibility if plugins endpoint is unavailable
+          });
 
         // Open dashboard note (if present) or first markdown note, alongside Unified 3D Graph split!
         const mdFiles = t.files.filter((f) => f.kind === 'markdown');
@@ -1225,6 +1249,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     queuedInboxCount,
     automationEnabled,
     setAutomationEnabled,
+    enabledPlugins,
+    isPluginEnabled,
+    setPluginEnabledLocal,
     graphHighlightPaths,
     setGraphHighlightPaths,
     graphVersion,

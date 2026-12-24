@@ -33,6 +33,7 @@ export function CommandPalette() {
     readableLineLength,
     setReadableLineLength,
     forceSaveNote,
+    isPluginEnabled,
     notify,
   } = useWorkspace();
 
@@ -50,8 +51,12 @@ export function CommandPalette() {
     const list: Cmd[] = [
       { id: 'graph-open', label: tx('통합 3D 물리+시간축 그래프 열기', 'Open Unified 3D Physics + Time-Axis Graph'), shortcut: 'Ctrl+G', run: () => openGraph3D() },
       { id: 'graph-split', label: tx('우측 분할 창으로 3D 그래프 열기', 'Open 3D Graph in Right Split'), run: () => openGraph3D({ split: 'row' }) },
-      { id: 'kanban-open', label: tx('핸드오프 칸반 보드 열기', 'Open Handoff Kanban Board'), run: () => openKanban() },
-      { id: 'kanban-split', label: tx('우측 분할 창으로 핸드오프 칸반 열기', 'Open Handoff Kanban in Right Split'), run: () => openKanban({ split: 'row' }) },
+      ...(isPluginEnabled('pickle-handoff')
+        ? [
+            { id: 'kanban-open', label: tx('핸드오프 칸반 보드 열기', 'Open Handoff Kanban Board'), run: () => openKanban() },
+            { id: 'kanban-split', label: tx('우측 분할 창으로 핸드오프 칸반 열기', 'Open Handoff Kanban in Right Split'), run: () => openKanban({ split: 'row' }) },
+          ]
+        : []),
       { id: 'chronicle-open', label: tx('의사결정 연대기 (Chronicle) 열기', 'Open Decision Chronicle'), run: () => openChronicle() },
       { id: 'chronicle-split', label: tx('우측 분할 창으로 의사결정 연대기 열기', 'Open Decision Chronicle in Right Split'), run: () => openChronicle({ split: 'row' }) },
       { id: 'note-new', label: tx('새 노트 만들기', 'Create New Note'), shortcut: 'Ctrl+N', run: () => void createNewNote() },
@@ -87,14 +92,18 @@ export function CommandPalette() {
       { id: 'lint', label: tx('볼트 Lint 점검 (깨진 링크·고아·스키마)', 'Run Vault Lint (broken links, orphans, schema)'), run: () => setModal('lint') },
       { id: 'recovery', label: tx('현재 노트 File Recovery 스냅샷 복원', 'Restore File Recovery Snapshot for Active Note'), run: () => setModal('recovery') },
       { id: 'git', label: tx('Git 상태 및 스냅샷 커밋', 'Git Status & Snapshot Commit'), run: () => setModal('git') },
-      {
-        id: 'chat-panel',
-        label: tx('우측 패널: AI 채팅 (RAG + 인라인 인용)', 'Right Panel: AI Chat (RAG + Inline Citations)'),
-        run: () => {
-          setRightOpen(true);
-          setRightMode('chat');
-        },
-      },
+      ...(isPluginEnabled('chat-gemini-cli')
+        ? [
+            {
+              id: 'chat-panel',
+              label: tx('우측 패널: AI 채팅 (RAG + 인라인 인용)', 'Right Panel: AI Chat (RAG + Inline Citations)'),
+              run: () => {
+                setRightOpen(true);
+                setRightMode('chat');
+              },
+            },
+          ]
+        : []),
       {
         id: 'ai-panel',
         label: tx('우측 패널: AI 추천 노트 & 위키링크 제안', 'Right Panel: AI Recommended Notes & Wikilinks'),
@@ -134,7 +143,7 @@ export function CommandPalette() {
       { id: 'settings', label: tx('설정 열기', 'Open Settings'), shortcut: 'Ctrl+,', run: () => setModal('settings') },
     ];
     return list;
-  }, [activeNotePath, activePaneId, activeTab, createNewNote, forceSaveNote, notify, openChronicle, openGraph3D, openKanban, readableLineLength, setLeftMode, setLeftOpen, setModal, setReadableLineLength, setRightMode, setRightOpen, setTabViewMode, setTheme, splitPane, theme, tx]);
+  }, [activeNotePath, activePaneId, activeTab, createNewNote, forceSaveNote, isPluginEnabled, notify, openChronicle, openGraph3D, openKanban, readableLineLength, setLeftMode, setLeftOpen, setModal, setReadableLineLength, setRightMode, setRightOpen, setTabViewMode, setTheme, splitPane, theme, tx]);
 
   const ranked = useMemo(() => {
     const q = query.trim();

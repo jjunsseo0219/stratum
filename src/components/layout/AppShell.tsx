@@ -36,11 +36,14 @@ export function AppShell() {
     reviewExamsCount,
     reviewHandoffsCount,
     automationEnabled,
+    isPluginEnabled,
     openKanban,
     toasts,
     setModal,
   } = useWorkspace();
-  const totalPendingReviews = pendingProposalsCount + reviewExamsCount;
+  const handoffEnabled = isPluginEnabled('pickle-handoff');
+  const visibleExamCount = isPluginEnabled('exam-analyzer') ? reviewExamsCount : 0;
+  const totalPendingReviews = pendingProposalsCount + visibleExamCount;
 
   const startResizeLeft = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -129,7 +132,7 @@ export function AppShell() {
               {tx(`검수 대기 ${totalPendingReviews}건`, `${totalPendingReviews} pending review`)}
             </span>
           )}
-          {reviewHandoffsCount > 0 && (
+          {handoffEnabled && reviewHandoffsCount > 0 && (
             <span
               className="status-item alert"
               style={{ cursor: 'pointer' }}

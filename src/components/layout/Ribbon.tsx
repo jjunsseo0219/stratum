@@ -33,8 +33,12 @@ export function Ribbon() {
     pendingProposalsCount,
     reviewExamsCount,
     reviewHandoffsCount,
+    isPluginEnabled,
   } = useWorkspace();
-  const totalPendingReviews = pendingProposalsCount + reviewExamsCount;
+  const handoffEnabled = isPluginEnabled('pickle-handoff');
+  const examEnabled = isPluginEnabled('exam-analyzer');
+  const visibleExamCount = examEnabled ? reviewExamsCount : 0;
+  const totalPendingReviews = pendingProposalsCount + visibleExamCount;
 
   const toggleLeft = (mode: 'explorer' | 'search') => {
     if (leftOpen && leftMode === mode) {
@@ -83,24 +87,26 @@ export function Ribbon() {
         >
           <History size={17} />
         </button>
-        <button
-          className={`ribbon-btn ${reviewHandoffsCount > 0 ? 'has-alert' : ''}`}
-          title={tx(
-            `핸드오프 칸반 보드 (확인 필요 ${reviewHandoffsCount}건)`,
-            `Handoff Kanban Board (${reviewHandoffsCount} needs review)`
-          )}
-          onClick={() => openKanban()}
-        >
-          <Kanban size={17} />
-          {reviewHandoffsCount > 0 && (
-            <span className="ribbon-badge alert">{Math.min(99, reviewHandoffsCount)}</span>
-          )}
-        </button>
+        {handoffEnabled && (
+          <button
+            className={`ribbon-btn ${reviewHandoffsCount > 0 ? 'has-alert' : ''}`}
+            title={tx(
+              `핸드오프 칸반 보드 (확인 필요 ${reviewHandoffsCount}건)`,
+              `Handoff Kanban Board (${reviewHandoffsCount} needs review)`
+            )}
+            onClick={() => openKanban()}
+          >
+            <Kanban size={17} />
+            {reviewHandoffsCount > 0 && (
+              <span className="ribbon-badge alert">{Math.min(99, reviewHandoffsCount)}</span>
+            )}
+          </button>
+        )}
         <button
           className={`ribbon-btn ${totalPendingReviews > 0 ? 'has-alert' : ''}`}
           title={tx(
-            `검수 센터 (Diff 제안 ${pendingProposalsCount}건 · 시험지 검수 ${reviewExamsCount}건, Ctrl+Shift+R)`,
-            `Review Center (${pendingProposalsCount} diff proposals · ${reviewExamsCount} exam reviews, Ctrl+Shift+R)`
+            `검수 센터 (Diff 제안 ${pendingProposalsCount}건${examEnabled ? ` · 시험지 검수 ${visibleExamCount}건` : ''}, Ctrl+Shift+R)`,
+            `Review Center (${pendingProposalsCount} diff proposals${examEnabled ? ` · ${visibleExamCount} exam reviews` : ''}, Ctrl+Shift+R)`
           )}
           onClick={() => setModal('proposals')}
         >
