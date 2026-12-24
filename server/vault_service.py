@@ -192,7 +192,8 @@ def extract_wikilinks(body: str) -> list[dict[str, Any]]:
             continue
         if in_fence:
             continue
-        for m in WIKILINK_RE.finditer(line):
+        scan_line = re.sub(r"`[^`]*`", "", line)
+        for m in WIKILINK_RE.finditer(scan_line):
             is_embed = m.group(1) == "!"
             parsed = parse_wikilink_token(m.group(2))
             if not parsed["target"]:

@@ -410,6 +410,12 @@ class RagBridge:
         meta_map = self.vault.get_note_meta_map()
         outbound_map = self.vault.get_outbound_map()
         inbound_map = self.vault.get_inbound_map()
+        asset_names: set[str] = set()
+        asset_rels: set[str] = set()
+        for fp in self.vault.iter_vault_files(include_past=True, markdown_only=False):
+            if fp.suffix.lower() in (".pdf", ".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"):
+                asset_names.add(fp.name.lower())
+                asset_rels.add(config.to_rel_posix(fp).lower())
 
         broken_links: list[dict[str, Any]] = []
         orphans: list[dict[str, Any]] = []
@@ -424,6 +430,10 @@ class RagBridge:
 
             for lk in outs:
                 if not lk.get("resolved_path"):
+                    t_clean = lk["target"].replace("\\", "/").strip().lower()
+                    t_base = t_clean.rsplit("/", 1)[-1]
+                    if t_clean in asset_rels or t_base in asset_names:
+                        continue
                     broken_links.append({
                         "source_path": rel,
                         "source_title": meta["title"],
