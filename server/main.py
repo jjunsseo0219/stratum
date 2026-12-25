@@ -22,7 +22,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import config
+from . import config, onboarding
 from .automation_service import AutomationService
 from .chat_service import ChatService
 from .chronicle_service import ChronicleService
@@ -1394,6 +1394,12 @@ async def api_chronicle_retrospective(request: Request) -> Response:
         return _err(exc, 400)
 
 
+async def api_mcp_snippet(request: Request) -> Response:
+    if (denied := _check_auth(request, allow_agent=False)) is not None:
+        return denied
+    return JSONResponse(onboarding.build_mcp_snippet())
+
+
 async def api_events(request: Request) -> Response:
     if (denied := _check_auth(request, allow_agent=False, ticket_scope="events")) is not None:
         return denied
@@ -1418,6 +1424,12 @@ async def api_events(request: Request) -> Response:
 
 @asynccontextmanager
 async def lifespan(app: Starlette):
+    try:
+        created = await asyncio.to_thread(onboarding.seed_welcome_note_if_empty)
+        if created:
+            logger.info("Seeded welcome setup note: %s", created)
+    except Exception:
+        logger.exception("Failed to seed welcome setup note (continuing startup)")
     await vault_watcher.start()
     await rag_bridge.start_sync_worker()
     await automation_service.start()
@@ -1430,6 +1442,7 @@ async def lifespan(app: Starlette):
 routes = [
     Route("/api/health", api_health),
     Route("/api/status", api_status, methods=["GET"]),
+    Route("/api/mcp/snippet", api_mcp_snippet, methods=["GET"]),
     Route("/api/auth/ticket", api_auth_ticket, methods=["POST"]),
     Route("/api/config", api_config),
     Route("/api/vault/tree", api_vault_tree),

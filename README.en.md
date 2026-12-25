@@ -43,7 +43,18 @@ Every piece of state — notes, AI edit proposals, handoff cards, chat logs, and
 
 ## Quick Start
 
-### 1. One-Click Setup & Launch (Recommended)
+### 1. One-Prompt Setup with Your AI (Claude Code / Cursor / Antigravity)
+
+Paste the prompt below into your AI agent to clone, install, and register the MCP server in one step:
+
+```text
+Install https://github.com/jjunsseo0219/stratum on this machine and safely connect its MCP server.
+1. Clone the repository into the current folder (or the path I specify) and run the setup script for my OS (Windows: setup.bat, macOS/Linux: ./setup.sh).
+2. Locate my active MCP config file (Claude Desktop / Cursor / Antigravity, etc.), back it up as `.bak`, and merge only the `stratum` entry while keeping existing servers intact (using absolute paths for the `.venv` Python executable, `mcp_server/server.py`, and `STRATUM_VAULT`).
+3. Let me know how to launch the app and whether I need to restart my MCP client.
+```
+
+### 2. One-Click Setup & Launch (Recommended)
 
 1. Download the repository (`git clone` or GitHub **Code → Download ZIP** and extract).
 2. Make sure **Node.js 20+** and **Python 3.11+** are installed (on Windows, check *Add Python to PATH*).
@@ -56,7 +67,7 @@ Every piece of state — notes, AI edit proposals, handoff cards, chat logs, and
      ./start.sh   # launch
      ```
 
-### 2. Manual Setup & Development Mode
+### 3. Manual Setup & Development Mode
 
 ```bash
 # 1. Install frontend dependencies

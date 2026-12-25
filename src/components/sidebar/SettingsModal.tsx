@@ -58,6 +58,7 @@ export function SettingsModal() {
   const [runningAuto, setRunningAuto] = useState(false);
   const [checkingCli, setCheckingCli] = useState(false);
   const [changingVault, setChangingVault] = useState(false);
+  const [mcpInfo, setMcpInfo] = useState<{ json: string; claude_cli: string; ai_prompt: string } | null>(null);
   const desktopEnabled = isDesktopApp();
 
   useEffect(() => {
@@ -100,6 +101,15 @@ export function SettingsModal() {
       })
       .catch(() => {
         if (active) setAutoStatus(null);
+      });
+    api
+      .mcpSnippet()
+      .then((res) => {
+        if (!active) return;
+        setMcpInfo({ json: res.json, claude_cli: res.claude_cli, ai_prompt: res.ai_prompt });
+      })
+      .catch(() => {
+        if (active) setMcpInfo(null);
       });
     return () => {
       active = false;
@@ -178,7 +188,7 @@ export function SettingsModal() {
     }
   };
 
-  const mcpSnippet = JSON.stringify(
+  const fallbackMcpSnippet = JSON.stringify(
     {
       mcpServers: {
         stratum: {
@@ -193,6 +203,7 @@ export function SettingsModal() {
     null,
     2
   );
+  const mcpSnippet = mcpInfo?.json || fallbackMcpSnippet;
 
   const handleCopyMcp = async () => {
     try {
@@ -200,6 +211,26 @@ export function SettingsModal() {
       notify(tx('MCP 설정 JSON을 클립보드에 복사했습니다.', 'Copied MCP config JSON to clipboard.'));
     } catch {
       notify(tx('클립보드 복사에 실패했습니다. 아래 내용을 직접 복사해 주세요.', 'Clipboard copy failed. Please copy manually.'), 'error');
+    }
+  };
+
+  const handleCopyClaudeCli = async () => {
+    if (!mcpInfo?.claude_cli) return;
+    try {
+      await navigator.clipboard.writeText(mcpInfo.claude_cli);
+      notify(tx('Claude Code MCP 등록 명령어를 복사했습니다.', 'Copied Claude Code MCP command to clipboard.'));
+    } catch {
+      notify(tx('클립보드 복사에 실패했습니다. 아래 명령어를 직접 복사해 주세요.', 'Clipboard copy failed. Please copy manually.'), 'error');
+    }
+  };
+
+  const handleCopyAiPrompt = async () => {
+    if (!mcpInfo?.ai_prompt) return;
+    try {
+      await navigator.clipboard.writeText(mcpInfo.ai_prompt);
+      notify(tx('AI 자동 세팅 프롬프트를 클립보드에 복사했습니다.', 'Copied AI setup prompt to clipboard.'));
+    } catch {
+      notify(tx('클립보드 복사에 실패했습니다.', 'Clipboard copy failed.'), 'error');
     }
   };
 
@@ -657,17 +688,36 @@ export function SettingsModal() {
                 <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8 }}>
                     <div style={{ fontWeight: 600 }}>{tx('외부 AI 도구 연결 (MCP 설정)', 'External AI Integration (MCP Config)')}</div>
-                    <button className="ui-btn" style={{ padding: '3px 8px', fontSize: 11.5 }} onClick={() => void handleCopyMcp()}>
-                      <Copy size={11} />
-                      {tx('JSON 복사', 'Copy JSON')}
-                    </button>
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {mcpInfo?.ai_prompt && (
+                        <button className="ui-btn primary" style={{ padding: '3px 8px', fontSize: 11.5 }} onClick={() => void handleCopyAiPrompt()}>
+                          <Copy size={11} />
+                          {tx('AI 프롬프트 복사', 'Copy AI Prompt')}
+                        </button>
+                      )}
+                      {mcpInfo?.claude_cli && (
+                        <button className="ui-btn" style={{ padding: '3px 8px', fontSize: 11.5 }} onClick={() => void handleCopyClaudeCli()}>
+                          <Copy size={11} />
+                          {tx('CLI 명령어 복사', 'Copy CLI')}
+                        </button>
+                      )}
+                      <button className="ui-btn" style={{ padding: '3px 8px', fontSize: 11.5 }} onClick={() => void handleCopyMcp()}>
+                        <Copy size={11} />
+                        {tx('JSON 복사', 'Copy JSON')}
+                      </button>
+                    </div>
                   </div>
                   <div className="insp-card" style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 6 }}>
                     <div className="insp-card-sub">
-                      {tx(
-                        'Claude Code · Cursor 등 외부 AI 클라이언트에 아래 설정을 붙여 넣으면 현재 볼트를 함께 검색·제안할 수 있습니다. (args 경로는 설치 폴더에 맞게 조정)',
-                        'Paste this config into Claude Code, Cursor, or another MCP client to connect your vault.'
-                      )}
+                      {mcpInfo
+                        ? tx(
+                            '현재 PC의 실제 실행 경로가 자동으로 채워져 있습니다. Claude Desktop · Cursor · Antigravity 설정에 그대로 붙여 넣으면 바로 연결됩니다.',
+                            'Auto-filled with the exact paths on this machine. Paste directly into Claude Desktop, Cursor, or Antigravity.'
+                          )
+                        : tx(
+                            'Claude Code · Cursor 등 외부 AI 클라이언트에 아래 설정을 붙여 넣으면 현재 볼트를 함께 검색·제안할 수 있습니다. (args 경로는 설치 폴더에 맞게 조정)',
+                            'Paste this config into Claude Code, Cursor, or another MCP client to connect your vault.'
+                          )}
                     </div>
                     <pre
                       style={{

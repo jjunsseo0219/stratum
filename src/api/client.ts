@@ -150,6 +150,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ scope }),
     }),
+  mcpSnippet: () =>
+    req<{
+      lang: string;
+      command: string;
+      script: string;
+      vault_root: string;
+      json: string;
+      claude_cli: string;
+      ai_prompt: string;
+    }>('/api/mcp/snippet'),
   config: () => req<ObsidianConfig>('/api/config'),
   tree: (includePast = false) => req<VaultTreeResponse>(`/api/vault/tree?include_past=${includePast ? '1' : '0'}`),
   readNote: (path: string) => req<NoteDetail>(`/api/notes/read?path=${encodeURIComponent(path)}`),

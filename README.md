@@ -43,7 +43,18 @@ Stratum은 모든 상태(노트, 변경 제안, 핸드오프 카드, 채팅 로�
 
 ## 빠른 시작
 
-### 1. 원클릭 설치·실행 (초보자 권장)
+### 1. AI에게 맡겨서 한 번에 설치·연결하기 (Claude Code / Cursor / Antigravity)
+
+아래 문장을 AI 채팅에 그대로 붙여 넣으면 저장소 클론 → 설치 → MCP 연결까지 한 번에 진행합니다:
+
+```text
+https://github.com/jjunsseo0219/stratum 저장소를 이 PC에 설치하고 MCP 서버까지 안전하게 연결해 줘.
+1. 현재 폴더(또는 내가 지정하는 경로)에 저장소를 clone 하고, OS에 맞는 설치 스크립트(Windows: setup.bat, macOS/Linux: ./setup.sh)를 실행해.
+2. 내 MCP 설정 파일(Claude Desktop / Cursor / Antigravity 등)을 찾고, 수정 전 `.bak`으로 백업한 뒤 기존 설정은 유지하고 `stratum` 항목만 병합해. (`.venv` Python 절대 경로와 `mcp_server/server.py` 절대 경로, `STRATUM_VAULT` 경로 사용)
+3. 완료 후 앱 실행 방법과 MCP 재시작 필요 여부를 알려줘.
+```
+
+### 2. 원클릭 설치·실행 (초보자 권장)
 
 1. 저장소를 내려받습니다. (`git clone` 또는 GitHub의 **Code → Download ZIP** 후 압축 해제)
 2. 아래 요구 프로그램이 설치되어 있는지 확인합니다: **Node.js 20+**, **Python 3.11+** (Windows 설치 시 *Add Python to PATH* 체크)
@@ -56,7 +67,7 @@ Stratum은 모든 상태(노트, 변경 제안, 핸드오프 카드, 채팅 로�
      ./start.sh   # 실행
      ```
 
-### 2. 수동 설치·개발 모드
+### 3. 수동 설치·개발 모드
 
 ```bash
 # 1. 프론트엔드 의존성 설치
