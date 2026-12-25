@@ -7,7 +7,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
-function resolvePython(): string {
+function resolvePython() {
   const envPy = process.env.STRATUM_PYTHON?.trim();
   if (envPy) {
     return envPy;
