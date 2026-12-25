@@ -43,6 +43,21 @@ Every piece of state — notes, AI edit proposals, handoff cards, chat logs, and
 
 ## Quick Start
 
+### 1. One-Click Setup & Launch (Recommended)
+
+1. Download the repository (`git clone` or GitHub **Code → Download ZIP** and extract).
+2. Make sure **Node.js 20+** and **Python 3.11+** are installed (on Windows, check *Add Python to PATH*).
+3. Run the script for your OS:
+   - **Windows**: Double-click `setup.bat` (once) → double-click `start.bat` to launch.
+   - **macOS / Linux**:
+     ```bash
+     chmod +x setup.sh start.sh
+     ./setup.sh   # once
+     ./start.sh   # launch
+     ```
+
+### 2. Manual Setup & Development Mode
+
 ```bash
 # 1. Install frontend dependencies
 npm install

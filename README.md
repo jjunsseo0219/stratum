@@ -43,6 +43,21 @@ Stratum은 모든 상태(노트, 변경 제안, 핸드오프 카드, 채팅 로�
 
 ## 빠른 시작
 
+### 1. 원클릭 설치·실행 (초보자 권장)
+
+1. 저장소를 내려받습니다. (`git clone` 또는 GitHub의 **Code → Download ZIP** 후 압축 해제)
+2. 아래 요구 프로그램이 설치되어 있는지 확인합니다: **Node.js 20+**, **Python 3.11+** (Windows 설치 시 *Add Python to PATH* 체크)
+3. OS에 맞는 스크립트를 실행합니다:
+   - **Windows**: `setup.bat` 더블클릭 (최초 1회) → 완료 후 `start.bat` 더블클릭으로 실행
+   - **macOS / Linux**:
+     ```bash
+     chmod +x setup.sh start.sh
+     ./setup.sh   # 최초 1회
+     ./start.sh   # 실행
+     ```
+
+### 2. 수동 설치·개발 모드
+
 ```bash
 # 1. 프론트엔드 의존성 설치
 npm install
