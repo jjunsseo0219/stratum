@@ -17,6 +17,12 @@ export function QuickSwitcher() {
     }
   }, [modal]);
 
+  useEffect(() => {
+    if (modal === 'switcher') {
+      document.querySelector('.modal-body .palette-item.selected')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [modal, sel]);
+
   const ranked = useMemo(() => {
     if (modal !== 'switcher') return [];
     const q = query.trim();

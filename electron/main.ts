@@ -1,9 +1,23 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeImage, NativeImage, shell } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  IpcMainEvent,
+  IpcMainInvokeEvent,
+  net as electronNet,
+  nativeImage,
+  NativeImage,
+  protocol,
+  session,
+  shell,
+} from 'electron';
 import { ChildProcess, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const IS_DEV = process.env.STRATUM_DEV === '1';
@@ -16,9 +30,65 @@ const PYTHON_EXE =
       : process.platform === 'win32'
         ? 'python'
         : 'python3');
-const VAULT_ROOT = path.resolve(process.env.STRATUM_VAULT || path.join(app.getPath('home'), 'stratum-vault'));
+let vaultRoot = resolveInitialVaultRoot();
 const INBOX_ROOT = path.resolve(process.env.STRATUM_INBOX_DIR || path.join(getAppDataDir(), 'inbox'));
-const SENSITIVE_KEYWORDS = ['2fa', '비밀번호', 'password', 'secret', 'credential', '백업_코드'];
+const DIST_ROOT = path.join(PROJECT_ROOT, 'dist');
+const SKIP_DIRS = new Set(['.git', '.obsidian', '.raw', '.archive', '.sub', 'node_modules', '__pycache__', '대화기록']);
+const SENSITIVE_KEYWORDS = [
+  '2fa',
+  '비밀번호',
+  'password',
+  'secret',
+  'credential',
+  '백업_코드',
+  'apikey',
+  'api_key',
+  'api-key',
+  'access_token',
+  'private_key',
+  'id_rsa',
+  'id_ed25519',
+  'keystore',
+];
+const SENSITIVE_EXTS = ['.env', '.pem', '.key', '.p12', '.pfx'];
+const SAFE_OPEN_EXTENSIONS = new Set([
+  '.md',
+  '.txt',
+  '.pdf',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.hwpx',
+  '.hwp',
+  '.docx',
+  '.pptx',
+  '.xlsx',
+  '.csv',
+]);
+const INBOX_PICKER_EXTS: Record<string, string[]> = {
+  'exam-analyzer': ['pdf', 'png', 'jpg', 'jpeg', 'webp'],
+  'office-converter': ['hwpx', 'hwp', 'docx', 'pptx', 'xlsx', 'csv'],
+};
+const INBOX_SUBDIRS: Record<string, string> = {
+  'exam-analyzer': 'exam',
+  'office-converter': 'office',
+};
+const MAX_PICKED_FILE_BYTES = 50 * 1024 * 1024;
+
+// Register privileged app:// scheme BEFORE app.whenReady()
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'app',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+    },
+  },
+]);
 
 // 16x16 Stratum Terra Amber fallback PNG so Windows webContents.startDrag never fails with an empty icon.
 const FALLBACK_DRAG_ICON_DATA_URL =
@@ -28,6 +98,7 @@ let mainWindow: BrowserWindow | null = null;
 let backendProc: ChildProcess | null = null;
 let backendBaseUrl = 'http://127.0.0.1:18765';
 let backendToken = '';
+let agentToken = '';
 let cachedDragIcon: NativeImage | null = null;
 let isQuitting = false;
 
@@ -39,6 +110,53 @@ function getAppDataDir(): string {
   return path.resolve(path.join(base, 'stratum'));
 }
 
+interface AppConfig {
+  vaultRoot?: string;
+}
+
+function getAppConfigPath(): string {
+  return path.join(getAppDataDir(), 'app-config.json');
+}
+
+function loadAppConfig(): AppConfig {
+  try {
+    const raw = fs.readFileSync(getAppConfigPath(), 'utf-8');
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' ? (parsed as AppConfig) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveAppConfig(cfg: AppConfig): void {
+  try {
+    const dir = getAppDataDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const target = getAppConfigPath();
+    const tmp = `${target}.tmp_stratum`;
+    fs.writeFileSync(tmp, JSON.stringify(cfg, null, 2), 'utf-8');
+    fs.renameSync(tmp, target);
+  } catch (err) {
+    console.error('Failed to save app-config.json:', err);
+  }
+}
+
+function resolveInitialVaultRoot(): string {
+  if (process.env.STRATUM_VAULT && process.env.STRATUM_VAULT.trim()) {
+    return path.resolve(process.env.STRATUM_VAULT.trim());
+  }
+  const saved = loadAppConfig().vaultRoot;
+  if (typeof saved === 'string' && saved.trim()) {
+    const resolved = path.resolve(saved.trim());
+    try {
+      if (fs.statSync(resolved).isDirectory()) return resolved;
+    } catch {
+      // fall through to default
+    }
+  }
+  return path.resolve(path.join(app.getPath('home'), 'stratum-vault'));
+}
+
 function getRuntimeFilePath(): string {
   return path.join(getAppDataDir(), 'runtime.json');
 }
@@ -47,19 +165,26 @@ function writeRuntimeFile(backendPid: number | undefined): void {
   try {
     const dir = getAppDataDir();
     fs.mkdirSync(dir, { recursive: true });
+    // Security: write ONLY the restricted agentToken to runtime.json; never expose UI master backendToken.
     const payload = {
       app: 'stratum',
       pid: process.pid,
       backend_pid: backendPid ?? null,
       base_url: backendBaseUrl,
-      token: backendToken,
-      vault_root: VAULT_ROOT,
+      token: agentToken,
+      token_scope: 'agent',
+      vault_root: vaultRoot,
       started_at: new Date().toISOString(),
     };
     const target = getRuntimeFilePath();
     const tmp = `${target}.tmp_stratum`;
-    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), 'utf-8');
+    fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf-8', mode: 0o600 });
     fs.renameSync(tmp, target);
+    try {
+      fs.chmodSync(target, 0o600);
+    } catch {
+      // chmod is best-effort on Windows
+    }
   } catch (err) {
     console.error('Failed to write runtime.json:', err);
   }
@@ -76,19 +201,47 @@ function removeRuntimeFile(): void {
   }
 }
 
+function isSensitiveRelPath(relPath: string): boolean {
+  const segs = relPath.replace(/\\/g, '/').split('/');
+  for (const seg of segs) {
+    const low = seg.trim().toLowerCase();
+    if (!low) continue;
+    if (SENSITIVE_KEYWORDS.some((kw) => low.includes(kw))) return true;
+    if (low === '.env' || low.startsWith('.env.') || SENSITIVE_EXTS.some((ext) => low.endsWith(ext))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasHiddenOrRestrictedSegment(relPath: string, allowSkipDirs = false): boolean {
+  const segs = relPath.replace(/\\/g, '/').split('/');
+  for (const seg of segs) {
+    if (!seg || seg === '.') continue;
+    if (seg.startsWith('.')) return true;
+    if (!allowSkipDirs && SKIP_DIRS.has(seg)) return true;
+  }
+  return false;
+}
+
+function isWithinRealRoot(realRoot: string, realTarget: string): string | null {
+  const rel = path.relative(realRoot, realTarget);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return rel.replace(/\\/g, '/');
+}
+
 function resolveSafeVaultFile(relPath: string): string | null {
   if (!relPath || typeof relPath !== 'string' || relPath.includes('\0')) return null;
   const cleaned = relPath.replace(/\\/g, '/').replace(/^\/+/, '').trim();
-  if (!cleaned) return null;
-  const resolved = path.resolve(VAULT_ROOT, cleaned);
-  const rel = path.relative(VAULT_ROOT, resolved);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  const lowName = path.basename(resolved).toLowerCase();
-  if (SENSITIVE_KEYWORDS.some((kw) => lowName.includes(kw))) return null;
+  if (!cleaned || hasHiddenOrRestrictedSegment(cleaned)) return null;
   try {
-    const st = fs.statSync(resolved);
-    if (!st.isFile()) return null;
-    return resolved;
+    const realRoot = fs.realpathSync(vaultRoot);
+    const resolved = path.resolve(realRoot, cleaned);
+    const realTarget = fs.realpathSync(resolved);
+    const rel = isWithinRealRoot(realRoot, realTarget);
+    if (!rel || hasHiddenOrRestrictedSegment(rel) || isSensitiveRelPath(rel)) return null;
+    const st = fs.statSync(realTarget);
+    return st.isFile() ? realTarget : null;
   } catch {
     return null;
   }
@@ -99,17 +252,38 @@ function resolveSafeVaultOrInboxFile(inputPath: string): string | null {
   if (vaultMatch) return vaultMatch;
   if (!inputPath || typeof inputPath !== 'string' || inputPath.includes('\0')) return null;
   if (!path.isAbsolute(inputPath)) return null;
-  const resolved = path.resolve(inputPath);
-  const rel = path.relative(INBOX_ROOT, resolved);
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
-  const lowName = path.basename(resolved).toLowerCase();
-  if (SENSITIVE_KEYWORDS.some((kw) => lowName.includes(kw))) return null;
   try {
-    const st = fs.statSync(resolved);
-    return st.isFile() ? resolved : null;
+    const realInbox = fs.realpathSync(INBOX_ROOT);
+    const realTarget = fs.realpathSync(path.resolve(inputPath));
+    const rel = isWithinRealRoot(realInbox, realTarget);
+    if (!rel || hasHiddenOrRestrictedSegment(rel, true) || isSensitiveRelPath(rel)) return null;
+    const st = fs.statSync(realTarget);
+    return st.isFile() ? realTarget : null;
   } catch {
     return null;
   }
+}
+
+function isTrustedIpcSender(ev: IpcMainInvokeEvent | IpcMainEvent): boolean {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  return ev.senderFrame === mainWindow.webContents.mainFrame;
+}
+
+function isSafeExternalHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const backendOrigin = new URL(backendBaseUrl).origin;
+    if (parsed.origin === backendOrigin) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isAllowedAppNavigation(url: string): boolean {
+  if (IS_DEV) return url.startsWith('http://127.0.0.1:5173');
+  return url.startsWith('app://stratum/');
 }
 
 function getDragIcon(): NativeImage {
@@ -207,9 +381,11 @@ async function waitForBackend(url: string, timeoutMs = 20000): Promise<boolean> 
 }
 
 async function startBackend(): Promise<void> {
+  removeRuntimeFile();
   const port = await findFreePort(18765);
   backendBaseUrl = `http://127.0.0.1:${port}`;
   backendToken = crypto.randomBytes(24).toString('hex');
+  agentToken = crypto.randomBytes(24).toString('hex');
 
   const args = ['-m', 'uvicorn', 'server.main:app', '--host', '127.0.0.1', '--port', String(port)];
   backendProc = spawn(PYTHON_EXE, args, {
@@ -217,7 +393,8 @@ async function startBackend(): Promise<void> {
     env: {
       ...process.env,
       STRATUM_TOKEN: backendToken,
-      STRATUM_VAULT: VAULT_ROOT,
+      STRATUM_AGENT_TOKEN: agentToken,
+      STRATUM_VAULT: vaultRoot,
       STRATUM_APP_DATA_DIR: getAppDataDir(),
       PYTHONUTF8: '1',
       PYTHONIOENCODING: 'utf-8',
@@ -240,6 +417,51 @@ async function startBackend(): Promise<void> {
     throw new Error(`Python 로컬 브릿지 서버(${backendBaseUrl}) 응답 시간 초과`);
   }
   writeRuntimeFile(backendProc.pid);
+}
+
+function registerAppProtocol(): void {
+  protocol.handle('app', (request) => {
+    try {
+      const parsed = new URL(request.url);
+      if (parsed.hostname !== 'stratum') {
+        return new Response('Forbidden', { status: 403 });
+      }
+      const realDist = fs.realpathSync(DIST_ROOT);
+      let relPath = decodeURIComponent(parsed.pathname || '/').replace(/^\/+/, '');
+      if (!relPath) relPath = 'index.html';
+      const candidate = path.resolve(realDist, relPath);
+      const realTarget = fs.realpathSync(candidate);
+      if (!isWithinRealRoot(realDist, realTarget)) {
+        return new Response('Forbidden', { status: 403 });
+      }
+      return electronNet.fetch(pathToFileURL(realTarget).toString());
+    } catch {
+      return new Response('Not Found', { status: 404 });
+    }
+  });
+}
+
+function installCspHeaders(): void {
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    const url = details.url || '';
+    const isAppUrl = url.startsWith('app://stratum/') || url.startsWith('http://127.0.0.1:5173');
+    // Only inject the app CSP on frontend document/asset responses so backend /api/files/raw
+    // headers (such as stricter SVG sandbox CSP) are never overwritten.
+    if (!isAppUrl) {
+      callback({ responseHeaders: details.responseHeaders });
+      return;
+    }
+    const csp = IS_DEV
+      ? `default-src 'self' http://127.0.0.1:5173; script-src 'self' 'unsafe-inline' http://127.0.0.1:5173; style-src 'self' 'unsafe-inline' http://127.0.0.1:5173; img-src 'self' ${backendBaseUrl} http://127.0.0.1:5173 data: blob:; font-src 'self' http://127.0.0.1:5173 data:; connect-src 'self' ${backendBaseUrl} http://127.0.0.1:5173 ws://127.0.0.1:5173; frame-src 'self' ${backendBaseUrl} blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`
+      : `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' ${backendBaseUrl} data: blob:; font-src 'self' data:; connect-src 'self' ${backendBaseUrl}; frame-src 'self' ${backendBaseUrl} blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`;
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [csp],
+        'X-Content-Type-Options': ['nosniff'],
+      },
+    });
+  });
 }
 
 function stopBackend(): void {
@@ -301,48 +523,178 @@ async function createWindow(): Promise<void> {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url) && !url.startsWith(backendBaseUrl)) {
+    if (isSafeExternalHttpUrl(url)) {
       void shell.openExternal(url);
-      return { action: 'deny' };
     }
-    return { action: 'allow' };
+    return { action: 'deny' };
+  });
+
+  mainWindow.webContents.on('will-navigate', (event, navUrl) => {
+    if (!isAllowedAppNavigation(navUrl)) {
+      event.preventDefault();
+      if (isSafeExternalHttpUrl(navUrl)) {
+        void shell.openExternal(navUrl);
+      }
+    }
+  });
+
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault();
   });
 
   if (IS_DEV) {
     await mainWindow.loadURL('http://127.0.0.1:5173');
   } else {
-    await mainWindow.loadFile(path.join(PROJECT_ROOT, 'dist', 'index.html'));
+    await mainWindow.loadURL('app://stratum/index.html');
   }
 }
 
-ipcMain.handle('stratum:get-backend-config', () => ({
-  baseUrl: backendBaseUrl,
-  token: backendToken,
-  vaultRoot: VAULT_ROOT,
-}));
+ipcMain.handle('stratum:get-backend-config', (ev) => {
+  if (!isTrustedIpcSender(ev)) return null;
+  return {
+    baseUrl: backendBaseUrl,
+    token: backendToken,
+    vaultRoot,
+  };
+});
 
-ipcMain.handle('stratum:open-external', async (_ev, url: string) => {
-  if (/^https?:\/\//i.test(url)) {
+ipcMain.handle('stratum:pick-vault-folder', async (ev) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '창을 찾을 수 없습니다.' };
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: '볼트(문서 폴더) 선택',
+    defaultPath: fs.existsSync(vaultRoot) ? vaultRoot : app.getPath('home'),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (res.canceled || res.filePaths.length === 0) {
+    return { ok: false, canceled: true };
+  }
+  const nextRoot = path.resolve(res.filePaths[0]);
+  try {
+    fs.mkdirSync(nextRoot, { recursive: true });
+    if (!fs.statSync(nextRoot).isDirectory()) {
+      return { ok: false, error: '유효한 폴더가 아닙니다.' };
+    }
+    const prevRoot = vaultRoot;
+    vaultRoot = nextRoot;
+    saveAppConfig({ ...loadAppConfig(), vaultRoot: nextRoot });
+    stopBackend();
+    try {
+      await startBackend();
+    } catch (err) {
+      vaultRoot = prevRoot;
+      saveAppConfig({ ...loadAppConfig(), vaultRoot: prevRoot });
+      await startBackend().catch(() => {});
+      return { ok: false, error: `볼트 전환 실패: ${String(err)}` };
+    }
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.reload();
+      }
+    }, 150);
+    return { ok: true, vaultRoot: nextRoot };
+  } catch (err) {
+    return { ok: false, error: `볼트 폴더 변경 실패: ${String(err)}` };
+  }
+});
+
+ipcMain.handle('stratum:open-vault-folder', async (ev) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
+  try {
+    fs.mkdirSync(vaultRoot, { recursive: true });
+    const errMsg = await shell.openPath(vaultRoot);
+    if (errMsg) return { ok: false, error: errMsg };
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
+});
+
+ipcMain.handle('stratum:trash-file', async (ev, relPath: string) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
+  const absPath = resolveSafeVaultFile(relPath);
+  if (!absPath) return { ok: false, error: '허용되지 않았거나 존재하지 않는 파일입니다.' };
+  try {
+    await shell.trashItem(absPath);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `휴지통 이동 실패: ${String(err)}` };
+  }
+});
+
+ipcMain.handle('stratum:open-external', async (ev, url: string) => {
+  if (!isTrustedIpcSender(ev)) return;
+  if (typeof url === 'string' && isSafeExternalHttpUrl(url)) {
     await shell.openExternal(url);
   }
 });
 
-ipcMain.handle('stratum:show-in-folder', (_ev, relOrInboxPath: string) => {
+ipcMain.handle('stratum:show-in-folder', (ev, relOrInboxPath: string) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
   const absPath = resolveSafeVaultOrInboxFile(relOrInboxPath);
   if (!absPath) return { ok: false, error: '허용되지 않았거나 존재하지 않는 파일입니다.' };
   shell.showItemInFolder(absPath);
   return { ok: true };
 });
 
-ipcMain.handle('stratum:open-with-default-app', async (_ev, relOrInboxPath: string) => {
+ipcMain.handle('stratum:open-with-default-app', async (ev, relOrInboxPath: string) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
   const absPath = resolveSafeVaultOrInboxFile(relOrInboxPath);
   if (!absPath) return { ok: false, error: '허용되지 않았거나 존재하지 않는 파일입니다.' };
+  const ext = path.extname(absPath).toLowerCase();
+  if (!SAFE_OPEN_EXTENSIONS.has(ext)) {
+    return { ok: false, error: `보안상 기본 앱으로 열 수 없는 파일 형식입니다: ${ext || '(확장자 없음)'}` };
+  }
   const errMsg = await shell.openPath(absPath);
   if (errMsg) return { ok: false, error: errMsg };
   return { ok: true };
 });
 
+ipcMain.handle('stratum:pick-inbox-file', async (ev, pluginId: string) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '창을 찾을 수 없습니다.' };
+  const pid = pluginId === 'office-converter' ? 'office-converter' : 'exam-analyzer';
+  const allowedExts = INBOX_PICKER_EXTS[pid];
+  const subdir = INBOX_SUBDIRS[pid];
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: pid === 'exam-analyzer' ? '시험지 파일 선택' : '오피스·한글 문서 선택',
+    properties: ['openFile'],
+    filters: [{ name: 'Supported Documents', extensions: allowedExts }],
+  });
+  if (res.canceled || res.filePaths.length === 0) {
+    return { ok: false, canceled: true };
+  }
+  try {
+    const srcReal = fs.realpathSync(res.filePaths[0]);
+    const st = fs.statSync(srcReal);
+    if (!st.isFile()) return { ok: false, error: '일반 파일만 선택할 수 있습니다.' };
+    if (st.size > MAX_PICKED_FILE_BYTES) return { ok: false, error: '파일 크기가 50MB를 초과합니다.' };
+    const ext = path.extname(srcReal).toLowerCase().replace(/^\./, '');
+    if (!allowedExts.includes(ext)) return { ok: false, error: `지원하지 않는 확장자입니다: .${ext}` };
+    const baseName = path.basename(srcReal);
+    if (isSensitiveRelPath(baseName)) return { ok: false, error: '민감 파일은 투입할 수 없습니다.' };
+
+    const targetDir = path.join(INBOX_ROOT, subdir);
+    fs.mkdirSync(targetDir, { recursive: true });
+    const realTargetDir = fs.realpathSync(targetDir);
+    let dest = path.resolve(realTargetDir, baseName);
+    if (fs.existsSync(dest)) {
+      const stem = path.basename(baseName, path.extname(baseName));
+      const hash = crypto.createHash('sha256').update(fs.readFileSync(srcReal)).digest('hex').slice(0, 8);
+      dest = path.resolve(realTargetDir, `${stem}_${hash}${path.extname(baseName)}`);
+    }
+    if (!isWithinRealRoot(realTargetDir, dest)) {
+      return { ok: false, error: '대상 경로가 유효하지 않습니다.' };
+    }
+    fs.copyFileSync(srcReal, dest);
+    return { ok: true, inboxPath: dest, filename: path.basename(dest) };
+  } catch (err) {
+    return { ok: false, error: `파일 스테이징 실패: ${String(err)}` };
+  }
+});
+
 ipcMain.on('stratum:start-file-drag', (ev, relPath: string) => {
+  if (!isTrustedIpcSender(ev)) return;
   const absPath = resolveSafeVaultFile(relPath);
   if (!absPath) return;
   try {
@@ -357,7 +709,11 @@ ipcMain.on('stratum:start-file-drag', (ev, relPath: string) => {
 
 app.whenReady().then(async () => {
   try {
+    if (!IS_DEV) {
+      registerAppProtocol();
+    }
     await startBackend();
+    installCspHeaders();
     await createWindow();
   } catch (err) {
     dialog.showErrorBox('Stratum 시작 오류', String(err));

@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
+import secrets
+import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +23,47 @@ def get_app_data_dir() -> Path:
 
 VAULT_ROOT = Path(os.environ.get("STRATUM_VAULT", DEFAULT_VAULT_ROOT)).resolve()
 LOG_DIR = Path(os.environ.get("STRATUM_LOG_DIR", DEFAULT_LOG_DIR)).resolve()
-AUTH_TOKEN = os.environ.get("STRATUM_TOKEN", "").strip()
+ALLOW_INSECURE_NO_AUTH = os.environ.get("STRATUM_ALLOW_NO_AUTH", "").strip() == "1"
+_raw_ui_token = os.environ.get("STRATUM_TOKEN", "").strip()
+AUTH_TOKEN = _raw_ui_token if _raw_ui_token else ("" if ALLOW_INSECURE_NO_AUTH else secrets.token_hex(24))
+_raw_agent_token = os.environ.get("STRATUM_AGENT_TOKEN", "").strip()
+AGENT_TOKEN = _raw_agent_token if _raw_agent_token else ("" if ALLOW_INSECURE_NO_AUTH else secrets.token_hex(24))
+
+ALLOWED_TICKET_SCOPES = frozenset({"events", "raw"})
+
+
+def issue_scoped_ticket(scope: str, ttl_sec: int = 900) -> str:
+    """Issue a short-lived HMAC-signed ticket scoped strictly to 'events' or 'raw'."""
+    norm_scope = (scope or "").strip().lower()
+    if norm_scope not in ALLOWED_TICKET_SCOPES:
+        raise ValueError("Invalid ticket scope")
+    if not AUTH_TOKEN:
+        return ""
+    exp = int(time.time()) + max(30, min(int(ttl_sec or 900), 3600))
+    payload = f"{norm_scope}:{exp}".encode("utf-8")
+    sig = hmac.new(AUTH_TOKEN.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    return f"{norm_scope}.{exp}.{sig}"
+
+
+def verify_scoped_ticket(ticket: str, expected_scope: str) -> bool:
+    """Verify a short-lived scoped ticket in constant time."""
+    if not AUTH_TOKEN or not ticket:
+        return False
+    norm_expected = (expected_scope or "").strip().lower()
+    if norm_expected not in ALLOWED_TICKET_SCOPES:
+        return False
+    parts = ticket.split(".")
+    if len(parts) != 3:
+        return False
+    scope, exp_raw, sig = parts
+    if scope != norm_expected or not exp_raw.isdigit() or not sig:
+        return False
+    exp = int(exp_raw)
+    if exp < int(time.time()):
+        return False
+    payload = f"{scope}:{exp}".encode("utf-8")
+    expected_sig = hmac.new(AUTH_TOKEN.encode("utf-8"), payload, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, expected_sig)
 
 APP_DATA_DIR = get_app_data_dir()
 DEFAULT_INBOX_DIR = str(APP_DATA_DIR / "inbox")
@@ -125,7 +169,23 @@ def get_category_color(category: str) -> str:
 
 STANDARD_CATEGORIES = get_vault_categories()
 
-SENSITIVE_KEYWORDS = ("2fa", "비밀번호", "password", "secret", "credential", "백업_코드")
+SENSITIVE_KEYWORDS = (
+    "2fa",
+    "비밀번호",
+    "password",
+    "secret",
+    "credential",
+    "백업_코드",
+    "apikey",
+    "api_key",
+    "api-key",
+    "access_token",
+    "private_key",
+    "id_rsa",
+    "id_ed25519",
+    "keystore",
+)
+SENSITIVE_EXACT_OR_EXT = (".env", ".pem", ".key", ".p12", ".pfx")
 
 SUPPORTED_EXTENSIONS = {
     ".md": "markdown",
@@ -139,32 +199,118 @@ SUPPORTED_EXTENSIONS = {
 }
 
 
-def resolve_vault_path(rel_path: str, must_exist: bool = False) -> Path:
-    """Resolve a vault-relative posix path strictly inside VAULT_ROOT."""
+def is_sensitive_path(rel_or_name: str) -> bool:
+    """Return True if any segment of a relative path or filename matches sensitive patterns."""
+    if not rel_or_name:
+        return False
+    parts = rel_or_name.replace("\\", "/").split("/")
+    for seg in parts:
+        low = seg.strip().lower()
+        if not low:
+            continue
+        if any(kw in low for kw in SENSITIVE_KEYWORDS):
+            return True
+        if low == ".env" or low.startswith(".env.") or any(low.endswith(ext) for ext in SENSITIVE_EXACT_OR_EXT):
+            return True
+    return False
+
+
+def is_sensitive_name(filename: str) -> bool:
+    return is_sensitive_path(filename)
+
+
+def resolve_vault_path(
+    rel_path: str,
+    must_exist: bool = False,
+    *,
+    allow_hidden: bool = False,
+    allow_sensitive: bool = False,
+    allowed_extensions: set[str] | frozenset[str] | None = None,
+) -> Path:
+    """Resolve a vault-relative posix path strictly inside VAULT_ROOT with central security guards."""
     if rel_path is None:
         raise ValueError("Missing path")
     cleaned = rel_path.replace("\\", "/").lstrip("/").strip()
     if not cleaned or "\x00" in cleaned:
         raise ValueError("Invalid path")
-    candidate = (VAULT_ROOT / cleaned).resolve()
+
+    # Pre-resolution segment checks (catch hidden/restricted segments even before symlink/resolve)
+    if not allow_hidden:
+        for seg in cleaned.split("/"):
+            if not seg or seg == ".":
+                continue
+            if seg == "..":
+                continue
+            if seg.startswith(".") or seg in SKIP_DIRS:
+                raise PermissionError("Hidden or restricted path rejected")
+
+    vault_root = VAULT_ROOT.resolve()
+    candidate = (vault_root / cleaned).resolve()
     try:
-        candidate.relative_to(VAULT_ROOT)
+        rel_obj = candidate.relative_to(vault_root)
     except ValueError as exc:
         raise ValueError("Path traversal rejected") from exc
+
+    if not rel_obj.parts:
+        raise ValueError("Invalid path")
+
+    if not allow_hidden:
+        for part in rel_obj.parts:
+            if part.startswith(".") or part in SKIP_DIRS:
+                raise PermissionError("Hidden or restricted path rejected")
+
+    if not allow_sensitive and is_sensitive_path(rel_obj.as_posix()):
+        raise PermissionError("Sensitive file access blocked")
+
+    if allowed_extensions is not None:
+        norm_exts = {e.lower() for e in allowed_extensions}
+        if candidate.suffix.lower() not in norm_exts:
+            raise ValueError("Unsupported file extension")
+
     if must_exist and not candidate.exists():
         raise FileNotFoundError(f"Not found: {cleaned}")
+    return candidate
+
+
+def resolve_inbox_path(
+    raw_path: str,
+    *,
+    must_exist: bool = True,
+    allowed_extensions: set[str] | frozenset[str] | None = None,
+) -> Path:
+    """Resolve a path strictly inside INBOX_DIR, blocking symlinks outside INBOX_DIR and hidden/sensitive files."""
+    cleaned = (raw_path or "").strip()
+    if not cleaned or "\x00" in cleaned:
+        raise ValueError("Invalid file_path")
+    inbox_root = INBOX_DIR.resolve()
+    candidate = Path(cleaned).expanduser().resolve()
+    try:
+        rel_obj = candidate.relative_to(inbox_root)
+    except ValueError as exc:
+        raise PermissionError("Only files inside INBOX_DIR may be submitted") from exc
+    if not rel_obj.parts:
+        raise ValueError("Invalid file_path")
+    for part in rel_obj.parts:
+        if part.startswith("."):
+            raise PermissionError("Hidden path rejected")
+    if is_sensitive_path(rel_obj.as_posix()):
+        raise PermissionError("Sensitive file submission blocked")
+    if allowed_extensions is not None:
+        norm_exts = {e.lower() for e in allowed_extensions}
+        if candidate.suffix.lower() not in norm_exts:
+            raise ValueError("Unsupported file extension")
+    if must_exist:
+        if not candidate.exists():
+            raise FileNotFoundError("File not found")
+        if not candidate.is_file():
+            raise ValueError("Not a file")
     return candidate
 
 
 def to_rel_posix(abs_path: Path | str) -> str:
     """Convert an absolute path inside VAULT_ROOT to a posix relative string."""
     p = Path(abs_path).resolve()
-    return p.relative_to(VAULT_ROOT).as_posix()
-
-
-def is_sensitive_name(filename: str) -> bool:
-    low = filename.lower()
-    return any(kw in low for kw in SENSITIVE_KEYWORDS)
+    return p.relative_to(VAULT_ROOT.resolve()).as_posix()
 
 
 def infer_category(rel_posix: str) -> str:

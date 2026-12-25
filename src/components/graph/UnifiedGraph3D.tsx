@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Crosshair,
   ExternalLink,
+  Loader2,
   Pause,
   Play,
   RefreshCw,
@@ -719,6 +720,19 @@ export function UnifiedGraph3D() {
         return;
       }
 
+      const renderTooltip = (el: HTMLDivElement, title: string, subtitle: string, titleColor?: string) => {
+        const titleDiv = document.createElement('div');
+        titleDiv.style.fontWeight = '600';
+        titleDiv.style.marginBottom = '2px';
+        if (titleColor) titleDiv.style.color = titleColor;
+        titleDiv.textContent = title;
+        const subDiv = document.createElement('div');
+        subDiv.style.fontSize = '11px';
+        subDiv.style.color = '#a3a3a3';
+        subDiv.textContent = subtitle;
+        el.replaceChildren(titleDiv, subDiv);
+      };
+
       const hit = pickNode();
       if (hit && hit.object.userData?.kind === 'doc') {
         const doc = docById.get(hit.object.userData.docId);
@@ -729,7 +743,7 @@ export function UnifiedGraph3D() {
           tooltipRef.current.style.display = 'block';
           tooltipRef.current.style.left = `${Math.min(wrap.clientWidth - 270, rx + 14)}px`;
           tooltipRef.current.style.top = `${Math.max(10, ry - 12)}px`;
-          tooltipRef.current.innerHTML = `<div style="font-weight:600;margin-bottom:2px">${doc.title}</div><div style="font-size:11px;color:#a3a3a3">${doc.category} · ${vn.date} · 링크 ${doc.degree}개</div>`;
+          renderTooltip(tooltipRef.current, doc.title, `${doc.category} · ${vn.date} · 링크 ${doc.degree}개`);
         }
       } else if (hit && hit.object.userData?.kind === 'tag') {
         hoveredDocId = null;
@@ -738,7 +752,12 @@ export function UnifiedGraph3D() {
           tooltipRef.current.style.display = 'block';
           tooltipRef.current.style.left = `${Math.min(wrap.clientWidth - 270, rx + 14)}px`;
           tooltipRef.current.style.top = `${Math.max(10, ry - 12)}px`;
-          tooltipRef.current.innerHTML = `<div style="font-weight:600;color:#6ee7b7;margin-bottom:2px">${hit.object.userData.label}</div><div style="font-size:11px;color:#a3a3a3">태그 · 연결된 문서 ${hit.object.userData.count}개 (클릭 시 필터)</div>`;
+          renderTooltip(
+            tooltipRef.current,
+            String(hit.object.userData.label ?? ''),
+            `태그 · 연결된 문서 ${hit.object.userData.count}개 (클릭 시 필터)`,
+            '#6ee7b7'
+          );
         }
       } else if (hit && hit.object.userData?.kind === 'unresolved') {
         hoveredDocId = null;
@@ -747,7 +766,12 @@ export function UnifiedGraph3D() {
           tooltipRef.current.style.display = 'block';
           tooltipRef.current.style.left = `${Math.min(wrap.clientWidth - 270, rx + 14)}px`;
           tooltipRef.current.style.top = `${Math.max(10, ry - 12)}px`;
-          tooltipRef.current.innerHTML = `<div style="font-weight:600;color:#d4d4d8;margin-bottom:2px">[[${hit.object.userData.label}]]</div><div style="font-size:11px;color:#a3a3a3">아직 생성되지 않은 링크</div>`;
+          renderTooltip(
+            tooltipRef.current,
+            `[[${String(hit.object.userData.label ?? '')}]]`,
+            '아직 생성되지 않은 링크',
+            '#d4d4d8'
+          );
         }
       } else {
         hoveredDocId = null;
@@ -1016,7 +1040,7 @@ export function UnifiedGraph3D() {
           lo.mat.opacity = touchedMatch ? 0.72 : 0.06;
           lo.mat.color.setHex(touchedMatch ? accentColors.hi : 0x52525b);
         } else {
-          lo.mat.opacity = 0.52;
+          lo.mat.opacity = 0.24;
           lo.mat.color.setHex(accentColors.main);
         }
       }
@@ -1300,16 +1324,43 @@ export function UnifiedGraph3D() {
 
   const focusActiveNote = () => {
     if (!activeNotePath || !data) return;
-    const b = bodyByIdRef.current.get(activeNotePath);
-    const doc = data.docs.find((d) => d.doc_id === activeNotePath);
+    flyToDoc(activeNotePath);
+  };
+
+  const flyToDoc = (docId: string) => {
+    if (!data) return;
+    const b = bodyByIdRef.current.get(docId);
+    const doc = data.docs.find((d) => d.doc_id === docId);
     if (!b || !doc) return;
-    setSelectedDocId(activeNotePath);
+    setSelectedDocId(docId);
+    setSelectedVer(null);
+    if (wrapRef.current && wrapRef.current.clientWidth < 720) {
+      setHudCollapsed(true);
+    }
     camAnimRef.current = {
       active: true,
       targetPos: new THREE.Vector3(b.x + 12, doc.latest_y + 12, b.y + 16),
       targetLook: new THREE.Vector3(b.x, doc.latest_y * 0.5, b.y),
     };
   };
+
+  const searchMatches = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q || !data) return [];
+    return data.docs
+      .filter((d) => {
+        if (!showMetaNodes && d.is_meta) return false;
+        if (!showOrphans && d.is_orphan) return false;
+        if (activeCategory !== '전체' && d.category !== activeCategory) return false;
+        return (
+          d.title.toLowerCase().includes(q) ||
+          d.stem.toLowerCase().includes(q) ||
+          d.tags.some((t) => t.toLowerCase().includes(q))
+        );
+      })
+      .sort((a, b) => b.degree - a.degree)
+      .slice(0, 8);
+  }, [search, data, showMetaNodes, showOrphans, activeCategory]);
 
   const selectedDoc = useMemo(
     () => (selectedDocId && data ? data.docs.find((d) => d.doc_id === selectedDocId) || null : null),
@@ -1336,6 +1387,27 @@ export function UnifiedGraph3D() {
       <div ref={wrapRef} className="g3d-canvas" />
       <div ref={labelsRef} className="g3d-labels" />
       <div ref={tooltipRef} className="g3d-tooltip" style={{ display: 'none' }} />
+
+      {loading && !data && (
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 20,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            background: 'rgba(18, 18, 18, 0.72)',
+            color: '#efefef',
+            fontSize: 13,
+          }}
+        >
+          <Loader2 size={24} className="spin" style={{ color: 'var(--color-lavender)' }} />
+          <span>{tx('3D 지식 그래프를 구성하는 중…', 'Building 3D knowledge graph…')}</span>
+        </div>
+      )}
 
       {/* Top-Left HUD */}
       <div className="g3d-hud">
@@ -1404,13 +1476,56 @@ export function UnifiedGraph3D() {
 
         {!hudCollapsed && (
           <>
-            <input
-              className="ui-input"
-              style={{ background: '#171717', borderColor: '#3f3f3f', padding: '5px 9px', fontSize: 12.5 }}
-              placeholder={tx('노트 제목 · 태그 필터...', 'Filter notes or tags...')}
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <input
+                className="ui-input"
+                style={{ background: '#171717', borderColor: '#3f3f3f', padding: '5px 9px', fontSize: 12.5 }}
+                placeholder={tx('노트 제목 · 태그 검색 (Enter로 이동)...', 'Search notes or tags (Enter to jump)...')}
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && searchMatches[0]) {
+                    e.preventDefault();
+                    flyToDoc(searchMatches[0].doc_id);
+                  }
+                }}
+              />
+              {searchMatches.length > 0 && (
+                <div
+                  style={{
+                    background: '#171717',
+                    border: '1px solid #3f3f3f',
+                    borderRadius: 6,
+                    maxHeight: 170,
+                    overflowY: 'auto',
+                    display: 'flex',
+                    flexDirection: 'column',
+                  }}
+                >
+                  {searchMatches.map((m) => (
+                    <button
+                      key={m.doc_id}
+                      type="button"
+                      onClick={() => flyToDoc(m.doc_id)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '5px 8px',
+                        fontSize: 11.5,
+                        color: '#e5e5e5',
+                        textAlign: 'left',
+                        borderBottom: '1px solid rgba(255,255,255,0.06)',
+                      }}
+                    >
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{m.title}</span>
+                      <span style={{ fontSize: 10.5, color: '#a3a3a3', flexShrink: 0 }}>{m.category}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
 
             {graphHighlightPaths.length > 0 && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11.5, color: '#c4b5fd' }}>

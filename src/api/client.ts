@@ -43,7 +43,29 @@ import { getBackendConfig } from './desktop';
 
 let baseUrl = 'http://127.0.0.1:18765';
 let authToken = '';
+let rawTicket = '';
+let ticketRefreshTimer: number | null = null;
 let initialized = false;
+
+async function refreshRawTicket(): Promise<void> {
+  if (!authToken) return;
+  try {
+    const res = await fetch(`${baseUrl}/api/auth/ticket`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Stratum-Token': authToken,
+      },
+      body: JSON.stringify({ scope: 'raw' }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { ticket?: string };
+      if (data.ticket) rawTicket = data.ticket;
+    }
+  } catch {
+    // ignore; will retry on next interval
+  }
+}
 
 export async function initApiClient(): Promise<void> {
   if (initialized) return;
@@ -55,10 +77,16 @@ export async function initApiClient(): Promise<void> {
     const params = new URLSearchParams(window.location.search);
     const paramUrl = params.get('api');
     if (paramUrl) baseUrl = paramUrl.replace(/\/+$/, '');
-    const paramTok = params.get('token');
-    if (paramTok) authToken = paramTok;
   }
   initialized = true;
+  if (authToken) {
+    await refreshRawTicket();
+    if (ticketRefreshTimer === null && typeof window !== 'undefined') {
+      ticketRefreshTimer = window.setInterval(() => {
+        void refreshRawTicket();
+      }, 10 * 60 * 1000);
+    }
+  }
 }
 
 export function getApiBaseUrl(): string {
@@ -67,7 +95,7 @@ export function getApiBaseUrl(): string {
 
 export function getRawFileUrl(relPath: string): string {
   const qs = new URLSearchParams({ path: relPath });
-  if (authToken) qs.set('token', authToken);
+  if (rawTicket) qs.set('ticket', rawTicket);
   return `${baseUrl}/api/files/raw?${qs.toString()}`;
 }
 
@@ -82,8 +110,9 @@ export class ApiError extends Error {
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   await initApiClient();
+  const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
   const headers: Record<string, string> = {
-    ...(init?.body ? { 'Content-Type': 'application/json' } : {}),
+    ...(init?.body && !isFormData ? { 'Content-Type': 'application/json' } : {}),
     ...(authToken ? { 'X-Stratum-Token': authToken } : {}),
     ...((init?.headers as Record<string, string>) || {}),
   };
@@ -102,11 +131,12 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
-  health: () =>
+  health: () => req<{ status: string; app?: string }>('/api/health'),
+  status: () =>
     req<{
       status: string;
       app?: string;
-      vault_root: string;
+      vault_root?: string;
       vault_exists: boolean;
       pending_proposals?: number;
       queued_inbox?: number;
@@ -114,7 +144,12 @@ export const api = {
       review_handoffs?: number;
       automation?: { enabled: boolean; worker_running: boolean; last_run_at: string };
       sync: SyncStatus;
-    }>('/api/health'),
+    }>('/api/status'),
+  issueTicket: (scope: 'events' | 'raw') =>
+    req<{ ok: boolean; scope: string; ticket: string; expires_in: number }>('/api/auth/ticket', {
+      method: 'POST',
+      body: JSON.stringify({ scope }),
+    }),
   config: () => req<ObsidianConfig>('/api/config'),
   tree: (includePast = false) => req<VaultTreeResponse>(`/api/vault/tree?include_past=${includePast ? '1' : '0'}`),
   readNote: (path: string) => req<NoteDetail>(`/api/notes/read?path=${encodeURIComponent(path)}`),
@@ -137,6 +172,11 @@ export const api = {
     req<{ ok: boolean; old_path: string; new_path: string; updated_links_files: string[] }>('/api/entries/rename', {
       method: 'POST',
       body: JSON.stringify({ old_path: oldPath, new_path: newPath, update_links: updateLinks }),
+    }),
+  deleteEntry: (path: string) =>
+    req<{ ok: boolean; deleted_path: string; trash_name: string }>('/api/entries/delete', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
     }),
   archiveNote: (path: string, reason = '', mode: 'snapshot' | 'move' = 'snapshot') =>
     req<{ ok: boolean; archive_path: string; mode: string }>('/api/notes/archive', {
@@ -223,6 +263,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ note }),
     }),
+  batchProposals: (action: 'accept' | 'reject', ids: string[], note = '') =>
+    req<{
+      ok: boolean;
+      action: 'accept' | 'reject';
+      succeeded: string[];
+      conflicts: string[];
+      errors: { id: string; error: string }[];
+    }>('/api/proposals/batch', {
+      method: 'POST',
+      body: JSON.stringify({ action, ids, note }),
+    }),
   requestOpenNote: (path: string, line?: number, split?: 'row' | 'column') =>
     req<{ ok: boolean; path: string; line?: number | null; split?: 'row' | 'column' | null }>('/api/ui/open-note', {
       method: 'POST',
@@ -238,6 +289,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ file_path: filePath, plugin_id: pluginId, copy_to_inbox: copyToInbox }),
     }),
+  inboxUpload: (file: File, pluginId = 'exam-analyzer') => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('plugin_id', pluginId);
+    return req<{ ok: boolean; duplicate: boolean; sha256: string; item: InboxItem; message?: string }>(
+      '/api/inbox/upload',
+      { method: 'POST', body: form }
+    );
+  },
   chatHealth: () => req<ChatHealth>('/api/chat/health'),
   chatUpdateConfig: (cfg: { cli_command?: string; extra_args?: string[]; model?: string }) =>
     req<{ ok: boolean } & ChatHealth>('/api/chat/config', {
@@ -453,7 +513,19 @@ export function subscribeServerEvents(handlers: ServerEventHandlers): () => void
   const connect = async () => {
     await initApiClient();
     if (closed) return;
-    const qs = authToken ? `?token=${encodeURIComponent(authToken)}` : '';
+    let qs = '';
+    if (authToken) {
+      try {
+        const res = await api.issueTicket('events');
+        if (res.ticket) qs = `?ticket=${encodeURIComponent(res.ticket)}`;
+      } catch {
+        if (!closed) {
+          retryTimer = window.setTimeout(connect, 3000);
+        }
+        return;
+      }
+    }
+    if (closed) return;
     es = new EventSource(`${baseUrl}/api/events${qs}`);
     const bind = <T,>(eventName: string, fn?: (data: T) => void) => {
       if (!fn) return;

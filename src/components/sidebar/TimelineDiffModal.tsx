@@ -33,7 +33,7 @@ function renderDiffRows(lines: TimelineDiffLine[], emptyText: string) {
 
 export function TimelineDiffModal() {
   const { tx } = useI18n();
-  const { timelineTarget, setTimelineTarget, updateNoteDraft, forceSaveNote, notify } = useWorkspace();
+  const { timelineTarget, setTimelineTarget, updateNoteDraft, forceSaveNote, requestConfirm, notify } = useWorkspace();
   const [events, setEvents] = useState<TimelineEvent[]>([]);
   const [selected, setSelected] = useState<TimelineEvent | null>(null);
   const [diff, setDiff] = useState<TimelineDiffResponse | null>(null);
@@ -81,13 +81,18 @@ export function TimelineDiffModal() {
 
   const restore = async () => {
     if (!diff || !selected) return;
-    const ok = window.confirm(
-      `현재 노트를 [${selected.date} · ${selected.label}] 시점의 본문으로 복원할까요?\n(현재 본문은 File Recovery에 자동 백업됩니다.)`
-    );
+    const ok = await requestConfirm({
+      title: tx('시점 복원', 'Restore Version'),
+      message: tx(
+        `현재 노트를 [${selected.date} · ${selected.label}] 시점의 본문으로 복원할까요?\n(현재 본문은 복구 스냅샷에 자동 백업됩니다.)`,
+        `Restore active note to [${selected.date} · ${selected.label}]?\n(Current content is automatically backed up.)`
+      ),
+      confirmLabel: tx('복원', 'Restore'),
+    });
     if (!ok) return;
     updateNoteDraft(timelineTarget.path, diff.snapshot_content);
     await forceSaveNote(timelineTarget.path);
-    notify(`시점 복원 완료: ${selected.date}`);
+    notify(`${tx('시점 복원 완료', 'Restored version')}: ${selected.date}`);
     setTimelineTarget(null);
   };
 

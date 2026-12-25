@@ -28,7 +28,7 @@ export function LintModal() {
       <div className="modal-card wide" onClick={(e) => e.stopPropagation()}>
         <div className="modal-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <strong style={{ fontSize: 15 }}>{tx('볼트 Lint 진단', 'Vault Lint Report')}</strong>
+            <strong style={{ fontSize: 15 }}>{tx('문서 건강 점검', 'Vault Health Check')}</strong>
             {report && (
               <span className="chip">{tx(`점검 완료: ${report.total_checked}개 노트`, `Checked: ${report.total_checked} notes`)}</span>
             )}
@@ -49,7 +49,7 @@ export function LintModal() {
           </button>
           <button className={`ui-btn ${tab === 'schema' ? 'primary' : ''}`} onClick={() => setTab('schema')}>
             <AlertTriangle size={13} />
-            {tx('_SCHEMA.md 누락', 'Missing Schema')} ({report?.summary.schema_count ?? 0})
+            {tx('필수 속성 누락', 'Missing Properties')} ({report?.summary.schema_count ?? 0})
           </button>
         </div>
 

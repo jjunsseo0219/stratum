@@ -96,10 +96,13 @@ class TestExamPhase1C(unittest.TestCase):
         config.CHAT_CONFIG_FILE = (self.app_data / "chat-config.json").resolve()
         config.PLUGINS_DIR = (ROOT_DIR / "plugins").resolve()
         config.USE_REAL_RAG = False
+        config.ALLOW_INSECURE_NO_AUTH = True
         config.AUTH_TOKEN = ""
+        config.AGENT_TOKEN = ""
 
         srv_main.vault_service.invalidate_index()
         srv_main.graph_bridge.invalidate()
+        self.srv_main = srv_main
         self.client = TestClient(srv_main.app)
 
     def tearDown(self) -> None:
@@ -118,9 +121,13 @@ class TestExamPhase1C(unittest.TestCase):
         plugins = {p["id"]: p for p in res.json()["plugins"]}
         self.assertIn("exam-analyzer", plugins)
         self.assertTrue(plugins["exam-analyzer"]["valid"])
-        self.assertTrue(plugins["exam-analyzer"]["enabled"])
+        self.assertFalse(plugins["exam-analyzer"]["default_enabled"])
+        tog = self.client.post("/api/plugins/exam-analyzer/toggle", json={"enabled": True})
+        self.assertEqual(tog.status_code, 200)
+        self.assertTrue(tog.json()["plugin"]["enabled"])
 
     def test_exam_scan_analyze_grayscale_compress_and_approve(self) -> None:
+        self.srv_main.plugin_loader.set_enabled("exam-analyzer", True)
         exam_dir = self.inbox / "exam"
         exam_dir.mkdir(parents=True)
         pdf_src = exam_dir / "2026_math_midterm.pdf"
@@ -162,32 +169,34 @@ class TestExamPhase1C(unittest.TestCase):
         self.assertIn("Quadratic Equations", md)
         self.assertIn("[[수학 이차방정식 핵심정리]]", md)
 
-        self.assertEqual(self.client.get("/api/health").json()["review_exams"], 1)
+        self.assertEqual(self.client.get("/api/status").json()["review_exams"], 1)
 
         # Approve transitions status to 확정 and clears review_exams count
         app_res = self.client.post("/api/exam/approve", json={"item_id": item_id})
         self.assertEqual(app_res.status_code, 200)
         self.assertEqual(app_res.json()["item"]["status"], "approved")
         self.assertIn("status: 확정", note_abs.read_text(encoding="utf-8"))
-        self.assertEqual(self.client.get("/api/health").json()["review_exams"], 0)
+        self.assertEqual(self.client.get("/api/status").json()["review_exams"], 0)
 
     def test_exam_analyze_scan_image_input(self) -> None:
-        with tempfile.TemporaryDirectory() as src_tmp:
-            img_path = Path(src_tmp) / "english_scan.png"
-            im = Image.new("RGB", (800, 1100), color=(240, 235, 220))
-            im.save(img_path)
+        self.srv_main.plugin_loader.set_enabled("exam-analyzer", True)
+        exam_dir = self.inbox / "exam"
+        exam_dir.mkdir(parents=True, exist_ok=True)
+        img_path = exam_dir / "english_scan.png"
+        im = Image.new("RGB", (800, 1100), color=(240, 235, 220))
+        im.save(img_path)
 
-            res = self.client.post("/api/exam/analyze", json={"file_path": str(img_path)})
-            self.assertEqual(res.status_code, 200)
-            item = res.json()["item"]
-            self.assertEqual(item["status"], "review_needed")
-            self.assertEqual(item["page_count"], 1)
+        res = self.client.post("/api/exam/analyze", json={"file_path": str(img_path)})
+        self.assertEqual(res.status_code, 200)
+        item = res.json()["item"]
+        self.assertEqual(item["status"], "review_needed")
+        self.assertEqual(item["page_count"], 1)
 
-            comp_pdf = self.vault / item["compressed_pdf_path"]
-            self.assertTrue(comp_pdf.is_file())
-            with fitz.open(str(comp_pdf)) as doc:
-                self.assertEqual(len(doc), 1)
-            self.assertTrue((self.vault / item["output_note_path"]).is_file())
+        comp_pdf = self.vault / item["compressed_pdf_path"]
+        self.assertTrue(comp_pdf.is_file())
+        with fitz.open(str(comp_pdf)) as doc:
+            self.assertEqual(len(doc), 1)
+        self.assertTrue((self.vault / item["output_note_path"]).is_file())
 
 
 if __name__ == "__main__":

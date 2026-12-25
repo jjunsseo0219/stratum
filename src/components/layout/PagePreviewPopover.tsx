@@ -5,7 +5,7 @@ import type { NoteDetail } from '../../types/vault';
 import { resolveVaultFile } from '../../utils/markdown';
 
 export function PagePreviewPopover() {
-  const { hoverPreview, setHoverPreview, files, openFile } = useWorkspace();
+  const { hoverPreview, setHoverPreview, cancelCloseHoverPreview, files, openFile } = useWorkspace();
   const [note, setNote] = useState<NoteDetail | null>(null);
 
   useEffect(() => {
@@ -42,6 +42,7 @@ export function PagePreviewPopover() {
     <div
       className="preview-popover"
       style={{ left, top }}
+      onMouseEnter={() => cancelCloseHoverPreview()}
       onMouseLeave={() => setHoverPreview(null)}
     >
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>

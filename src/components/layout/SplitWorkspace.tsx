@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react';
-import { Columns2, FileText, History, Image as ImageIcon, Kanban, Network, Rows2, X } from 'lucide-react';
+import { Columns2, FileText, FolderOpen, History, Image as ImageIcon, Kanban, Network, Rows2, X } from 'lucide-react';
+import { isDesktopApp, pickVaultFolder } from '../../api/desktop';
+import { useI18n } from '../../i18n';
 import { useWorkspace } from '../../state/workspaceStore';
 import type { PaneNode, WorkspaceTab } from '../../types/vault';
 import { ChroniclePane } from '../chronicle/ChroniclePane';
@@ -22,6 +24,7 @@ function TabIcon({ tab }: { tab: WorkspaceTab }) {
 }
 
 function PaneRenderer({ node }: { node: PaneNode }) {
+  const { tx } = useI18n();
   const {
     activePaneId,
     setActivePaneId,
@@ -32,7 +35,12 @@ function PaneRenderer({ node }: { node: PaneNode }) {
     resizeSplit,
     openGraph3D,
     createNewNote,
+    buffers,
+    tree,
+    notify,
   } = useWorkspace();
+  const desktopEnabled = isDesktopApp();
+  const isEmptyVault = (tree?.total_files ?? 0) === 0;
   const splitRef = useRef<HTMLDivElement | null>(null);
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [dropIndicator, setDropIndicator] = useState<{ index: number; side: 'before' | 'after' } | null>(null);
@@ -122,6 +130,12 @@ function PaneRenderer({ node }: { node: PaneNode }) {
           {node.tabs.map((tab, idx) => {
             const isDropBefore = dropIndicator?.index === idx && dropIndicator.side === 'before';
             const isDropAfter = dropIndicator?.index === idx && dropIndicator.side === 'after';
+            const isDirty = tab.kind === 'markdown' && tab.path ? Boolean(buffers[tab.path]?.dirty) : false;
+            const hasDupTitle = node.tabs.some((t) => t.id !== tab.id && t.title === tab.title);
+            const parentHint =
+              hasDupTitle && tab.path && tab.path.includes('/')
+                ? ` (${tab.path.slice(0, tab.path.lastIndexOf('/'))})`
+                : '';
             return (
               <div
                 key={tab.id}
@@ -176,11 +190,21 @@ function PaneRenderer({ node }: { node: PaneNode }) {
                 title={tab.path || tab.title}
               >
                 <TabIcon tab={tab} />
-                <span className="pane-tab-title">{tab.title}</span>
+                <span className="pane-tab-title">
+                  {tab.title}
+                  {parentHint && <span style={{ opacity: 0.6, fontSize: 11 }}>{parentHint}</span>}
+                </span>
+                {isDirty && (
+                  <span
+                    className="tab-dirty-dot"
+                    title={tx('저장되지 않은 변경사항', 'Unsaved changes')}
+                    aria-label={tx('미저장', 'Unsaved')}
+                  />
+                )}
                 <button
                   className="pane-tab-close"
                   draggable={false}
-                  title="탭 닫기 (Ctrl+W)"
+                  title={tx('탭 닫기 (Ctrl+W)', 'Close tab (Ctrl+W)')}
                   onClick={(e) => {
                     e.stopPropagation();
                     closeTab(node.id, tab.id);
@@ -195,14 +219,14 @@ function PaneRenderer({ node }: { node: PaneNode }) {
         <div className="pane-tab-actions">
           <button
             className="icon-btn"
-            title="우측으로 분할 (Ctrl+\)"
+            title={tx('우측으로 분할 (Ctrl+\\)', 'Split right (Ctrl+\\)')}
             onClick={() => splitPane(node.id, 'row')}
           >
             <Columns2 size={14} />
           </button>
           <button
             className="icon-btn"
-            title="아래로 분할"
+            title={tx('아래로 분할', 'Split down')}
             onClick={() => splitPane(node.id, 'column')}
           >
             <Rows2 size={14} />
@@ -213,11 +237,33 @@ function PaneRenderer({ node }: { node: PaneNode }) {
       <div className="pane-content">
         {!activeTab && (
           <div className="empty-state">
-            <div style={{ fontSize: 16, fontWeight: 600, color: 'var(--text-normal)' }}>Stratum</div>
-            <div style={{ fontSize: 13 }}>노트를 선택하거나 단축키로 빠르게 시작하세요.</div>
-            <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-              <button className="ui-btn primary" onClick={() => void createNewNote()}>새 노트 (Ctrl+N)</button>
-              <button className="ui-btn" onClick={() => openGraph3D()}>통합 3D 그래프 (Ctrl+G)</button>
+            <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--text-normal)' }}>Stratum</div>
+            <div style={{ fontSize: 13 }}>
+              {isEmptyVault
+                ? tx('기존 마크다운 볼트 폴더를 열거나 첫 노트를 만들어 시작하세요.', 'Open an existing Markdown vault folder or create your first note.')
+                : tx('노트를 선택하거나 단축키로 빠르게 시작하세요.', 'Select a note or use a shortcut to get started.')}
+            </div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap', justifyContent: 'center' }}>
+              {isEmptyVault && desktopEnabled && (
+                <button
+                  className="ui-btn"
+                  onClick={async () => {
+                    const res = await pickVaultFolder();
+                    if (!res.canceled && !res.ok) notify(res.error || tx('폴더 변경 실패', 'Failed to change folder'), 'error');
+                  }}
+                >
+                  <FolderOpen size={14} />
+                  {tx('기존 볼트 폴더 열기…', 'Open Existing Folder…')}
+                </button>
+              )}
+              <button className="ui-btn primary" onClick={() => void createNewNote()}>
+                {tx('새 노트 (Ctrl+N)', 'New Note (Ctrl+N)')}
+              </button>
+              {!isEmptyVault && (
+                <button className="ui-btn" onClick={() => openGraph3D()}>
+                  {tx('통합 3D 그래프 (Ctrl+G)', '3D Graph (Ctrl+G)')}
+                </button>
+              )}
             </div>
           </div>
         )}

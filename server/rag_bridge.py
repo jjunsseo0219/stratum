@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import os
 import re
@@ -45,10 +46,23 @@ class RagBridge:
             if self._rag_load_error:
                 return None
             try:
-                log_dir = str(config.LOG_DIR)
+                log_root = config.LOG_DIR.resolve()
+                rag_file = (log_root / "rag_engine.py").resolve()
+                try:
+                    rag_file.relative_to(log_root)
+                except ValueError as exc:
+                    raise PermissionError("rag_engine.py symlink outside STRATUM_LOG_DIR rejected") from exc
+                if not rag_file.is_file():
+                    raise FileNotFoundError("rag_engine.py not found in STRATUM_LOG_DIR")
+                log_dir = str(log_root)
                 if log_dir not in sys.path:
-                    sys.path.insert(0, log_dir)
-                import rag_engine  # type: ignore
+                    # Append (not insert at 0) so stdlib modules can never be shadowed.
+                    sys.path.append(log_dir)
+                spec = importlib.util.spec_from_file_location("stratum_external_rag_engine", str(rag_file))
+                if spec is None or spec.loader is None:
+                    raise ImportError(f"Cannot create module spec for {rag_file}")
+                rag_engine = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(rag_engine)
 
                 self._rag_module = rag_engine
                 self._sync_status["rag_loaded"] = True

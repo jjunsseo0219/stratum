@@ -1,9 +1,19 @@
 import { useEffect, useState } from 'react';
-import { Bot, MessageSquare, Palette, Play, Puzzle, Settings, X } from 'lucide-react';
+import { Bot, Copy, FolderOpen, MessageSquare, Palette, Play, Puzzle, RefreshCw, Settings, X } from 'lucide-react';
 import { api } from '../../api/client';
+import { isDesktopApp, openVaultFolder, pickVaultFolder } from '../../api/desktop';
 import { useI18n } from '../../i18n';
 import { useWorkspace } from '../../state/workspaceStore';
 import type { AutomationConfig, AutomationStatusResponse, ChatHealth, PaletteId, PluginManifestSummary } from '../../types/vault';
+
+const PERM_LABELS: Record<string, { ko: string; en: string }> = {
+  'vault:read': { ko: '노트 읽기', en: 'Read notes' },
+  'vault:write': { ko: '노트 수정', en: 'Edit notes' },
+  'inbox:process': { ko: '외부 파일 처리', en: 'Process inbox files' },
+  network: { ko: '네트워크', en: 'Network' },
+  'ui:panel': { ko: '화면 패널', en: 'UI panel' },
+  'shell:open': { ko: '기본 앱 열기', en: 'Open default app' },
+};
 
 const PALETTE_OPTIONS: { id: PaletteId; label: string; labelEn: string; desc: string; descEn: string; swatch: string; sub: string }[] = [
   { id: 'terra-amber', label: '테라 앰버', labelEn: 'Terra Amber', desc: '기본 · 지층/사암', descEn: 'Default · Sandstone', swatch: '#e09145', sub: '#c26a27' },
@@ -46,6 +56,9 @@ export function SettingsModal() {
   const [autoDraft, setAutoDraft] = useState<AutomationConfig | null>(null);
   const [savingAuto, setSavingAuto] = useState(false);
   const [runningAuto, setRunningAuto] = useState(false);
+  const [checkingCli, setCheckingCli] = useState(false);
+  const [changingVault, setChangingVault] = useState(false);
+  const desktopEnabled = isDesktopApp();
 
   useEffect(() => {
     if (modal !== 'settings') return;
@@ -123,6 +136,70 @@ export function SettingsModal() {
       notify(`자동화 실행 실패: ${String(err)}`, 'error');
     } finally {
       setRunningAuto(false);
+    }
+  };
+
+  const handlePickVault = async () => {
+    setChangingVault(true);
+    try {
+      const res = await pickVaultFolder();
+      if (res.canceled) return;
+      if (!res.ok) {
+        notify(res.error || tx('볼트 폴더 변경 실패', 'Failed to change vault folder'), 'error');
+        return;
+      }
+      notify(tx(`볼트 전환 중: ${res.vaultRoot}`, `Switching vault to: ${res.vaultRoot}`));
+    } finally {
+      setChangingVault(false);
+    }
+  };
+
+  const handleOpenVault = async () => {
+    const res = await openVaultFolder();
+    if (!res.ok) {
+      notify(res.error || tx('폴더 열기 실패', 'Failed to open folder'), 'error');
+    }
+  };
+
+  const handleRecheckCli = async () => {
+    setCheckingCli(true);
+    try {
+      const h = await api.chatHealth();
+      setChatHealth(h);
+      notify(
+        h.mode === 'cli'
+          ? tx(`AI CLI 연결됨: ${h.detected_cli || ''}`, `AI CLI connected: ${h.detected_cli || ''}`)
+          : tx('아직 AI CLI가 감지되지 않았습니다 (기본 RAG 요약 모드).', 'AI CLI not detected yet (RAG summary fallback mode).')
+      );
+    } catch (err) {
+      notify(`${tx('연결 확인 실패', 'Connection check failed')}: ${String(err)}`, 'error');
+    } finally {
+      setCheckingCli(false);
+    }
+  };
+
+  const mcpSnippet = JSON.stringify(
+    {
+      mcpServers: {
+        stratum: {
+          command: 'python',
+          args: ['mcp_server/server.py'],
+          env: {
+            STRATUM_VAULT: config?.vault_root || '~/stratum-vault',
+          },
+        },
+      },
+    },
+    null,
+    2
+  );
+
+  const handleCopyMcp = async () => {
+    try {
+      await navigator.clipboard.writeText(mcpSnippet);
+      notify(tx('MCP 설정 JSON을 클립보드에 복사했습니다.', 'Copied MCP config JSON to clipboard.'));
+    } catch {
+      notify(tx('클립보드 복사에 실패했습니다. 아래 내용을 직접 복사해 주세요.', 'Clipboard copy failed. Please copy manually.'), 'error');
     }
   };
 
@@ -232,14 +309,32 @@ export function SettingsModal() {
           <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 16, fontSize: 13, overflowY: 'auto', padding: '16px 20px' }}>
             {activeTab === 'general' && (
               <>
-                <div className="insp-card" style={{ cursor: 'default' }}>
-                  <div className="insp-card-title">{tx('연결된 볼트 정보', 'Connected Vault')}</div>
-                  <div className="insp-card-sub">{tx('경로', 'Path')}: {config?.vault_root}</div>
+                <div className="insp-card" style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <div className="insp-card-title">{tx('연결된 볼트 (문서 폴더)', 'Connected Vault Folder')}</div>
+                    {desktopEnabled && (
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button className="ui-btn" disabled={changingVault} onClick={() => void handleOpenVault()}>
+                          <FolderOpen size={13} />
+                          {tx('폴더 열기', 'Open Folder')}
+                        </button>
+                        <button className="ui-btn primary" disabled={changingVault} onClick={() => void handlePickVault()}>
+                          {changingVault ? tx('전환 중…', 'Switching…') : tx('볼트 폴더 변경…', 'Change Folder…')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="insp-card-sub" style={{ wordBreak: 'break-all' }}>{tx('경로', 'Path')}: {config?.vault_root}</div>
+                  {!desktopEnabled && (
+                    <div style={{ fontSize: 11.5, color: 'var(--text-faint)' }}>
+                      {tx('웹 모드에서는 STRATUM_VAULT 환경변수로 문서 폴더를 지정합니다.', 'In web mode, set STRATUM_VAULT to change the vault folder.')}
+                    </div>
+                  )}
                   <div className="insp-card-sub">
-                    {tx('로컬 AI 엔진', 'Local AI Engine')}: {config?.use_real_rag ? tx('EmbeddingGemma 2 + Hybrid RRF (연결됨)', 'EmbeddingGemma 2 + Hybrid RRF (connected)') : tx('키워드 폴백 모드', 'Keyword fallback mode')}
+                    {tx('검색 엔진', 'Search Engine')}: {config?.use_real_rag ? tx('로컬 AI 의미 검색 (연결됨)', 'Local AI semantic search (connected)') : tx('기본 텍스트 검색 (로컬 AI 검색 미연결)', 'Basic text search (local AI search not connected)')}
                   </div>
                   <div className="insp-card-sub">
-                    {tx('`.obsidian` 호환', '`.obsidian` compat')}: {tx('인라인 제목', 'Inline title')} {config?.showInlineTitle ? 'ON' : 'OFF'} · {tx('링크 자동갱신', 'Auto-update links')} {config?.alwaysUpdateLinks ? 'ON' : 'OFF'} · {tx('`_sub` 숨김', 'Hide `_sub`')} {config?.hideSubFolders ? 'ON' : 'OFF'}
+                    {tx('옵시디언 호환', 'Obsidian compat')}: {tx('인라인 제목', 'Inline title')} {config?.showInlineTitle ? 'ON' : 'OFF'} · {tx('링크 자동갱신', 'Auto-update links')} {config?.alwaysUpdateLinks ? 'ON' : 'OFF'} · {tx('`_sub` 숨김', 'Hide `_sub`')} {config?.hideSubFolders ? 'ON' : 'OFF'}
                   </div>
                 </div>
 
@@ -402,7 +497,7 @@ export function SettingsModal() {
                           />
                         </label>
                       </div>
-                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 6, alignItems: 'end' }}>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(125px, 1fr))', gap: 6, alignItems: 'end' }}>
                         <label style={{ fontSize: 11.5, display: 'flex', flexDirection: 'column', gap: 2 }}>
                           <span>{tx('감시 주기(초)', 'Poll interval (s)')}</span>
                           <input
@@ -443,7 +538,7 @@ export function SettingsModal() {
                             value={autoDraft.office_default_category}
                             onChange={(e) => setAutoDraft({ ...autoDraft, office_default_category: e.target.value })}
                           >
-                            {(config?.categories?.length ? config.categories : [autoDraft.office_default_category]).map((c) => (
+                            {(config?.categories?.length ? config.categories : ['converted']).map((c) => (
                               <option key={c} value={c}>{c}/</option>
                             ))}
                           </select>
@@ -484,42 +579,60 @@ export function SettingsModal() {
                 </div>
 
                 <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
                       <MessageSquare size={14} style={{ color: 'var(--color-lavender)' }} />
-                      <span>{tx('AI 채팅 CLI (chat-gemini-cli)', 'AI Chat CLI (chat-gemini-cli)')}</span>
+                      <span>{tx('AI 채팅 연결', 'AI Chat Connection')}</span>
                     </div>
-                    <span className={`chip ${chatHealth?.mode === 'cli' ? 'ok' : 'warn'}`}>
-                      {chatHealth?.mode === 'cli' ? tx('CLI 연결됨', 'CLI Connected') : tx('로컬 RAG 폴백', 'RAG Fallback')}
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span className={`chip ${chatHealth?.mode === 'cli' ? 'ok' : 'warn'}`}>
+                        {chatHealth?.mode === 'cli' ? tx('AI 연결됨', 'CLI Connected') : tx('기본 요약 모드', 'Summary Fallback')}
+                      </span>
+                      <button
+                        className="ui-btn"
+                        style={{ padding: '3px 8px', fontSize: 11.5 }}
+                        disabled={checkingCli}
+                        onClick={() => void handleRecheckCli()}
+                      >
+                        <RefreshCw size={11} className={checkingCli ? 'spin' : undefined} />
+                        {tx('연결 테스트', 'Test Connection')}
+                      </button>
+                    </div>
                   </div>
                   <div className="insp-card" style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 8 }}>
                     <div className="insp-card-sub">
-                      {tx('감지된 실행 파일', 'Detected binary')}: {chatHealth?.detected_cli || tx('없음 (자동 탐색: gemini, agy)', 'None (auto-detect: gemini, agy)')}
+                      {tx('감지된 실행 파일', 'Detected binary')}: {chatHealth?.detected_cli || tx('없음 (gemini 또는 agy CLI 설치 필요)', 'None (install gemini or agy CLI)')}
                     </div>
                     {chatHealth?.mode !== 'cli' && chatHealth?.install_hint && (
-                      <div style={{ fontSize: 11.5, color: 'rgb(var(--color-orange-rgb))' }}>
+                      <div style={{ fontSize: 11.5, color: 'rgb(var(--color-orange-rgb))', lineHeight: 1.45 }}>
                         {chatHealth.install_hint}
                       </div>
                     )}
-                    <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
-                      <span>{tx('CLI 실행 경로 (비우면 자동 감지)', 'CLI command path (leave blank for auto-detect)')}</span>
-                      <input
-                        className="ui-input"
-                        placeholder={tx('예: gemini 또는 C:\\path\\to\\gemini.cmd', 'e.g. gemini or /path/to/gemini')}
-                        value={cliCommand}
-                        onChange={(e) => setCliCommand(e.target.value)}
-                      />
-                    </label>
-                    <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
-                      <span>{tx('추가 인자 (공백 구분, 필요 시 `{prompt}` 플레이스홀더 사용)', 'Extra args (space-separated, optional `{prompt}` placeholder)')}</span>
-                      <input
-                        className="ui-input"
-                        placeholder={tx('예: --sandbox 또는 -p {prompt}', 'e.g. --sandbox or -p {prompt}')}
-                        value={cliExtraArgs}
-                        onChange={(e) => setCliExtraArgs(e.target.value)}
-                      />
-                    </label>
+                    <details style={{ fontSize: 12 }}>
+                      <summary style={{ cursor: 'pointer', color: 'var(--text-muted)', fontWeight: 600, padding: '2px 0' }}>
+                        {tx('고급 CLI 옵션 (개발자용)', 'Advanced CLI Options')}
+                      </summary>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                        <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          <span>{tx('CLI 명령 (비우면 자동 감지, 허용: gemini, agy)', 'CLI command (blank for auto-detect, allowed: gemini, agy)')}</span>
+                          <input
+                            className="ui-input"
+                            placeholder={tx('예: gemini 또는 agy', 'e.g. gemini or agy')}
+                            value={cliCommand}
+                            onChange={(e) => setCliCommand(e.target.value)}
+                          />
+                        </label>
+                        <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          <span>{tx('추가 인자 (공백 구분, 허용: --sandbox, -s, --output-format stream-json/text)', 'Extra args (space-separated, allowed: --sandbox, -s, --output-format stream-json/text)')}</span>
+                          <input
+                            className="ui-input"
+                            placeholder={tx('예: --sandbox', 'e.g. --sandbox')}
+                            value={cliExtraArgs}
+                            onChange={(e) => setCliExtraArgs(e.target.value)}
+                          />
+                        </label>
+                      </div>
+                    </details>
                     <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
                       <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3, flex: 1 }}>
                         <span>{tx('모델명 (선택)', 'Model name (optional)')}</span>
@@ -538,6 +651,39 @@ export function SettingsModal() {
                         {tx('저장', 'Save')}
                       </button>
                     </div>
+                  </div>
+                </div>
+
+                <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8 }}>
+                    <div style={{ fontWeight: 600 }}>{tx('외부 AI 도구 연결 (MCP 설정)', 'External AI Integration (MCP Config)')}</div>
+                    <button className="ui-btn" style={{ padding: '3px 8px', fontSize: 11.5 }} onClick={() => void handleCopyMcp()}>
+                      <Copy size={11} />
+                      {tx('JSON 복사', 'Copy JSON')}
+                    </button>
+                  </div>
+                  <div className="insp-card" style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div className="insp-card-sub">
+                      {tx(
+                        'Claude Code · Cursor 등 외부 AI 클라이언트에 아래 설정을 붙여 넣으면 현재 볼트를 함께 검색·제안할 수 있습니다. (args 경로는 설치 폴더에 맞게 조정)',
+                        'Paste this config into Claude Code, Cursor, or another MCP client to connect your vault.'
+                      )}
+                    </div>
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: 8,
+                        borderRadius: 6,
+                        background: 'var(--bg-primary)',
+                        border: '1px solid var(--border-subtle)',
+                        fontSize: 11,
+                        fontFamily: 'var(--font-mono)',
+                        overflowX: 'auto',
+                        userSelect: 'text',
+                      }}
+                    >
+                      {mcpSnippet}
+                    </pre>
                   </div>
                 </div>
               </>
@@ -587,8 +733,8 @@ export function SettingsModal() {
                           {p.permissions.length > 0 && (
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
                               {p.permissions.map((perm) => (
-                                <span key={perm} className="chip">
-                                  {perm}
+                                <span key={perm} className="chip" title={perm}>
+                                  {PERM_LABELS[perm] ? tx(PERM_LABELS[perm].ko, PERM_LABELS[perm].en) : perm}
                                 </span>
                               ))}
                             </div>

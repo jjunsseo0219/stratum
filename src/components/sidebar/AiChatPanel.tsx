@@ -46,6 +46,7 @@ export function AiChatPanel() {
     setHoverPreview,
     setModal,
     refreshProposalsCount,
+    requestConfirm,
     notify,
   } = useWorkspace();
 
@@ -55,6 +56,7 @@ export function AiChatPanel() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [cursorPos, setCursorPos] = useState(0);
+  const [mentionIdx, setMentionIdx] = useState(0);
   const [streaming, setStreaming] = useState(false);
   const [selectedFolders, setSelectedFolders] = useState<string[]>([]);
   const [includeOpenTabs, setIncludeOpenTabs] = useState(true);
@@ -116,15 +118,22 @@ export function AiChatPanel() {
 
   const handleDeleteSession = async () => {
     if (!sessionId || streaming) return;
+    const ok = await requestConfirm({
+      title: tx('채팅 세션 삭제', 'Delete Chat Session'),
+      message: tx('현재 대화 기록을 영구 삭제할까요?\n삭제 후에는 되돌릴 수 없습니다.', 'Permanently delete this chat session? This cannot be undone.'),
+      confirmLabel: tx('삭제', 'Delete'),
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.chatDeleteSession(sessionId);
       setSessionId('');
       activeSessionRef.current = '';
       setMessages([]);
       await loadHealthAndSessions();
-      notify('채팅 세션을 삭제했습니다.');
+      notify(tx('채팅 세션을 삭제했습니다.', 'Chat session deleted.'));
     } catch (err) {
-      notify(`세션 삭제 실패: ${String(err)}`, 'error');
+      notify(`${tx('세션 삭제 실패', 'Failed to delete session')}: ${String(err)}`, 'error');
     }
   };
 
@@ -134,12 +143,17 @@ export function AiChatPanel() {
     );
   };
 
+  useEffect(() => {
+    setMentionIdx(0);
+  }, [mentionMatch?.query, Boolean(mentionMatch)]);
+
   const insertMention = (path: string) => {
     if (!mentionMatch) return;
     setExplicitPaths((prev) => (prev.includes(path) ? prev : [...prev, path]));
     const nextInput = `${input.slice(0, mentionMatch.start)}${input.slice(mentionMatch.end)}`.replace(/^\s+/, '');
     setInput(nextInput);
     setCursorPos(0);
+    setMentionIdx(0);
   };
 
   const handleAbort = () => {
@@ -209,10 +223,11 @@ export function AiChatPanel() {
             );
           },
           onError: (errText) => {
+            const hint = tx('\n설정(Ctrl+,) → 자동화·AI에서 CLI 로그인/연결 상태를 확인하세요.', '\nCheck CLI login/connection in Settings (Ctrl+,) → Automation & AI.');
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === tempAsstId
-                  ? { ...m, content: m.content ? `${m.content}\n\n⚠️ ${errText}` : `⚠️ ${errText}` }
+                  ? { ...m, content: m.content ? `${m.content}\n\n⚠️ ${errText}${hint}` : `⚠️ ${errText}${hint}` }
                   : m
               )
             );
@@ -265,7 +280,11 @@ export function AiChatPanel() {
     for (const c of msg.citations || []) citByIdx.set(c.index, c);
     const tokens = parseInlineCitations(msg.content);
     if (tokens.length === 0) {
-      return <span style={{ color: 'var(--text-faint)' }}>{streaming ? '답변 생성 중…' : ''}</span>;
+      return (
+        <span className={streaming ? 'pulse-text' : undefined} style={{ color: 'var(--text-faint)' }}>
+          {streaming ? tx('답변을 준비하는 중…', 'Thinking…') : ''}
+        </span>
+      );
     }
     return tokens.map((tok, i) => {
       if (tok.type === 'text') return <span key={i}>{tok.value}</span>;
@@ -429,10 +448,11 @@ export function AiChatPanel() {
       <div className="chat-input-wrap">
         {mentionMatch && mentionCandidates.length > 0 && (
           <div className="chat-mention-popover">
-            {mentionCandidates.map((f) => (
+            {mentionCandidates.map((f, idx) => (
               <button
                 key={f.path}
-                className="chat-mention-item"
+                className={`chat-mention-item ${idx === mentionIdx ? 'selected' : ''}`}
+                onMouseEnter={() => setMentionIdx(idx)}
                 onClick={() => insertMention(f.path)}
               >
                 <span style={{ fontWeight: 600 }}>{f.stem}</span>
@@ -453,6 +473,29 @@ export function AiChatPanel() {
           onClick={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? input.length)}
           onKeyUp={(e) => setCursorPos((e.target as HTMLTextAreaElement).selectionStart ?? input.length)}
           onKeyDown={(e) => {
+            if (mentionMatch && mentionCandidates.length > 0) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault();
+                setMentionIdx((i) => Math.min(mentionCandidates.length - 1, i + 1));
+                return;
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault();
+                setMentionIdx((i) => Math.max(0, i - 1));
+                return;
+              }
+              if (e.key === 'Enter' || e.key === 'Tab') {
+                e.preventDefault();
+                const picked = mentionCandidates[mentionIdx] || mentionCandidates[0];
+                if (picked) insertMention(picked.path);
+                return;
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setCursorPos(0);
+                return;
+              }
+            }
             if (e.key === 'Enter' && !e.shiftKey) {
               e.preventDefault();
               void handleSend();

@@ -77,7 +77,9 @@ class TestDecisionAuditTrail(unittest.TestCase):
         config.AUTOMATION_CONFIG_FILE = (self.app_data / "automation-config.json").resolve()
         config.AUTOMATION_LOG_FILE = (self.app_data / "automation-log.jsonl").resolve()
         config.USE_REAL_RAG = False
+        config.ALLOW_INSECURE_NO_AUTH = True
         config.AUTH_TOKEN = ""
+        config.AGENT_TOKEN = ""
 
         srv_main.vault_service._last_snapshot_ts.clear()
         srv_main.vault_service.invalidate_index()

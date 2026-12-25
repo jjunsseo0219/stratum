@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, History, Save } from 'lucide-react';
+import { Archive, ArrowLeft, ArrowRight, History, Save } from 'lucide-react';
+import { useI18n } from '../../i18n';
 import { useWorkspace } from '../../state/workspaceStore';
 import type { EditorViewMode } from '../../types/vault';
 import { parseFrontmatter, serializeFrontmatter } from '../../utils/markdown';
@@ -15,6 +16,7 @@ interface MarkdownPaneProps {
 }
 
 export function MarkdownPane({ paneId, tabId, path, viewMode }: MarkdownPaneProps) {
+  const { tx } = useI18n();
   const {
     config,
     files,
@@ -27,7 +29,10 @@ export function MarkdownPane({ paneId, tabId, path, viewMode }: MarkdownPaneProp
     renameVaultEntry,
     archiveVaultNote,
     openWikilink,
+    navigateHistory,
     setHoverPreview,
+    scheduleCloseHoverPreview,
+    requestInput,
     setModal,
     jumpRequest,
     editorInsertRequest,
@@ -53,7 +58,7 @@ export function MarkdownPane({ paneId, tabId, path, viewMode }: MarkdownPaneProp
   const parsed = useMemo(() => parseFrontmatter(buf?.draft ?? ''), [buf?.draft]);
 
   if (!buf) {
-    return <div className="empty-state">노트를 불러오는 중...</div>;
+    return <div className="empty-state">{tx('노트를 불러오는 중...', 'Loading note...')}</div>;
   }
 
   const commitTitleRename = async () => {
@@ -82,19 +87,24 @@ export function MarkdownPane({ paneId, tabId, path, viewMode }: MarkdownPaneProp
   };
 
   const handleArchive = async () => {
-    const reason = window.prompt('past/ 아카이브 사유 (선택):', '개정판 백업');
+    const reason = await requestInput({
+      title: tx('past/ 스냅샷 아카이브', 'Archive Snapshot to past/'),
+      message: tx('보관 사유를 입력하세요 (선택)', 'Enter an archive reason (optional)'),
+      defaultValue: tx('개정판 백업', 'Revision backup'),
+      confirmLabel: tx('보관', 'Archive'),
+    });
     if (reason === null) return;
     try {
       await archiveVaultNote(path, reason, 'snapshot');
     } catch (err) {
-      notify(`아카이빙 실패: ${String(err)}`, 'error');
+      notify(`${tx('아카이빙 실패', 'Archive failed')}: ${String(err)}`, 'error');
     }
   };
 
   const onHover = (target: string | null, x: number, y: number) => {
     if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
     if (!target) {
-      setHoverPreview(null);
+      scheduleCloseHoverPreview(180);
       return;
     }
     hoverTimer.current = window.setTimeout(() => {
@@ -108,16 +118,32 @@ export function MarkdownPane({ paneId, tabId, path, viewMode }: MarkdownPaneProp
   return (
     <div className="md-pane">
       <div className="md-view-header">
-        <div className="md-breadcrumb" title={path}>
-          <span>{buf.detail.category}</span>
-          <span>/</span>
-          <span style={{ color: 'var(--text-normal)' }}>{buf.detail.stem}</span>
-          {buf.saving && <span className="chip accent">저장 중…</span>}
-          {!buf.saving && buf.dirty && <span className="chip warn">미저장</span>}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
+          <button
+            className="icon-btn"
+            title={tx('뒤로 가기 (Alt+←)', 'Back (Alt+←)')}
+            onClick={() => navigateHistory(-1)}
+          >
+            <ArrowLeft size={13} />
+          </button>
+          <button
+            className="icon-btn"
+            title={tx('앞으로 가기 (Alt+→)', 'Forward (Alt+→)')}
+            onClick={() => navigateHistory(1)}
+          >
+            <ArrowRight size={13} />
+          </button>
+          <div className="md-breadcrumb" title={path}>
+            <span>{buf.detail.category}</span>
+            <span>/</span>
+            <span style={{ color: 'var(--text-normal)' }}>{buf.detail.stem}</span>
+            {buf.saving && <span className="chip accent">{tx('저장 중…', 'Saving…')}</span>}
+            {!buf.saving && buf.dirty && <span className="chip warn">{tx('미저장', 'Unsaved')}</span>}
+          </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-          <div className="md-mode-seg" role="tablist" aria-label="편집기 모드">
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <div className="md-mode-seg" role="tablist" aria-label={tx('편집기 모드', 'Editor mode')}>
             {(['live', 'reading', 'source'] as EditorViewMode[]).map((m) => (
               <button
                 key={m}
@@ -131,21 +157,21 @@ export function MarkdownPane({ paneId, tabId, path, viewMode }: MarkdownPaneProp
 
           <button
             className="icon-btn"
-            title="즉시 저장 (Ctrl+S)"
-            onClick={() => void forceSaveNote(path).then(() => notify('저장 완료'))}
+            title={tx('즉시 저장 (Ctrl+S)', 'Save now (Ctrl+S)')}
+            onClick={() => void forceSaveNote(path).then(() => notify(tx('저장 완료', 'Saved')))}
           >
             <Save size={14} />
           </button>
           <button
             className="icon-btn"
-            title="File Recovery 스냅샷 복원"
+            title={tx('이전 스냅샷 복원', 'Restore Snapshot')}
             onClick={() => setModal('recovery')}
           >
             <History size={14} />
           </button>
           <button
             className="icon-btn"
-            title="past/ 개정판 스냅샷 아카이빙"
+            title={tx('past/ 개정판 스냅샷 아카이빙', 'Archive snapshot to past/')}
             onClick={() => void handleArchive()}
           >
             <Archive size={14} />

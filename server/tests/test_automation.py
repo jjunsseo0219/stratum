@@ -135,7 +135,9 @@ class TestAutomationEngine(unittest.TestCase):
         config.AUTOMATION_CONFIG_FILE = (self.app_data / "automation-config.json").resolve()
         config.AUTOMATION_LOG_FILE = (self.app_data / "automation-log.jsonl").resolve()
         config.USE_REAL_RAG = False
+        config.ALLOW_INSECURE_NO_AUTH = True
         config.AUTH_TOKEN = ""
+        config.AGENT_TOKEN = ""
 
         srv_main.vault_service._last_snapshot_ts.clear()
         srv_main.vault_service.invalidate_index()
@@ -241,6 +243,7 @@ class TestAutomationEngine(unittest.TestCase):
         self.assertFalse((self.vault / "내신" / "보호노트.md").exists())
 
     def test_inbox_auto_worker_settle_exam_office_and_error_isolation(self) -> None:
+        self._srv.plugin_loader.set_enabled("exam-analyzer", True)
         exam_dir = self.inbox / "exam"
         office_dir = self.inbox / "office"
         exam_dir.mkdir(parents=True)
@@ -329,7 +332,7 @@ class TestAutomationEngine(unittest.TestCase):
                 "settle_sec": 999.0,  # clamped to 60.0
                 "max_auto_approve_added_lines": 5000,  # clamped to 2000
                 "max_auto_approve_removed_lines": -3,  # clamped to 0
-                "office_default_category": "잘못된카테고리",  # fallback to 수행평가
+                "office_default_category": "잘못된카테고리",  # fallback to converted
             },
         )
         self.assertEqual(upd.status_code, 200)
@@ -338,7 +341,7 @@ class TestAutomationEngine(unittest.TestCase):
         self.assertEqual(cfg["settle_sec"], 60.0)
         self.assertEqual(cfg["max_auto_approve_added_lines"], 2000)
         self.assertEqual(cfg["max_auto_approve_removed_lines"], 0)
-        self.assertEqual(cfg["office_default_category"], "수행평가")
+        self.assertEqual(cfg["office_default_category"], "converted")
 
         # Persisted file exists
         self.assertTrue((self.app_data / "automation-config.json").is_file())
@@ -347,7 +350,7 @@ class TestAutomationEngine(unittest.TestCase):
 
         # Lifespan starts and stops worker cleanly
         with TestClient(self._srv.app) as live_client:
-            h = live_client.get("/api/health").json()
+            h = live_client.get("/api/status").json()
             self.assertTrue(h["automation"]["worker_running"])
             st = live_client.get("/api/automation/status").json()
             self.assertTrue(st["worker_running"])

@@ -3,6 +3,7 @@ import {
   Archive,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
   Crosshair,
   ExternalLink,
   FilePlus,
@@ -13,12 +14,13 @@ import {
   Image as ImageIcon,
   Pencil,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../../api/client';
-import { isDesktopApp, openWithDefaultApp, showInFolder, startFileDrag } from '../../api/desktop';
+import { isDesktopApp, openWithDefaultApp, pickVaultFolder, showInFolder, startFileDrag } from '../../api/desktop';
 import { useI18n } from '../../i18n';
 import { useWorkspace } from '../../state/workspaceStore';
-import type { VaultFileNode, VaultTreeNode } from '../../types/vault';
+import type { VaultFileNode, VaultFolderNode, VaultTreeNode } from '../../types/vault';
 
 export function FileExplorer() {
   const { tx } = useI18n();
@@ -28,7 +30,9 @@ export function FileExplorer() {
     openFile,
     createNewNote,
     renameVaultEntry,
+    deleteVaultEntry,
     archiveVaultNote,
+    requestInput,
     refreshTree,
     includePast,
     setIncludePast,
@@ -39,11 +43,15 @@ export function FileExplorer() {
   const [sortBy, setSortBy] = useState<'name' | 'mtime'>('name');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; node: VaultFileNode } | null>(null);
+  const [folderMenu, setFolderMenu] = useState<{ x: number; y: number; folder: VaultFolderNode } | null>(null);
   const desktopEnabled = isDesktopApp();
 
   useEffect(() => {
-    if (!contextMenu) return;
-    const close = () => setContextMenu(null);
+    if (!contextMenu && !folderMenu) return;
+    const close = () => {
+      setContextMenu(null);
+      setFolderMenu(null);
+    };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') close();
     };
@@ -55,7 +63,7 @@ export function FileExplorer() {
       window.removeEventListener('scroll', close, true);
       window.removeEventListener('keydown', onKey);
     };
-  }, [contextMenu]);
+  }, [contextMenu, folderMenu]);
 
   const handleShowInFolder = async (path: string) => {
     setContextMenu(null);
@@ -79,15 +87,28 @@ export function FileExplorer() {
       next[parts.slice(0, i).join('/')] = true;
     }
     setExpanded(next);
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const el = document.querySelector('.explorer-tree .tree-row.active');
+        el?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      });
+    });
   };
 
-  const handleNewFolder = async () => {
-    const name = window.prompt(tx('새 폴더 경로 (예: 프로젝트/하위폴더)', 'New folder path (e.g. projects/sub)'));
+  const handleNewFolder = async (parentPath = '') => {
+    const name = await requestInput({
+      title: tx('새 폴더 만들기', 'Create New Folder'),
+      message: parentPath ? `${tx('상위 폴더', 'Parent')}: ${parentPath}/` : undefined,
+      placeholder: tx('예: 프로젝트/하위폴더', 'e.g. projects/sub'),
+      confirmLabel: tx('만들기', 'Create'),
+    });
     if (!name?.trim()) return;
+    const fullPath = parentPath ? `${parentPath}/${name.trim()}` : name.trim();
     try {
-      await api.createFolder(name.trim());
+      await api.createFolder(fullPath);
+      setExpanded((prev) => ({ ...prev, ...(parentPath ? { [parentPath]: true } : {}), [fullPath]: true }));
       await refreshTree();
-      notify(`${tx('폴더 생성', 'Folder created')}: ${name.trim()}`);
+      notify(`${tx('폴더 생성', 'Folder created')}: ${fullPath}`);
     } catch (err) {
       notify(`${tx('폴더 생성 실패', 'Failed to create folder')}: ${String(err)}`, 'error');
     }
@@ -95,7 +116,11 @@ export function FileExplorer() {
 
   const handleRename = async (oldPath: string, currentName: string) => {
     const dir = oldPath.includes('/') ? oldPath.slice(0, oldPath.lastIndexOf('/') + 1) : '';
-    const nextName = window.prompt(tx('새 파일/폴더 이름', 'New file/folder name'), currentName);
+    const nextName = await requestInput({
+      title: tx('이름 변경', 'Rename'),
+      defaultValue: currentName,
+      confirmLabel: tx('변경', 'Rename'),
+    });
     if (!nextName?.trim() || nextName.trim() === currentName) return;
     try {
       await renameVaultEntry(oldPath, `${dir}${nextName.trim()}`);
@@ -105,12 +130,24 @@ export function FileExplorer() {
   };
 
   const handleArchive = async (path: string) => {
-    const reason = window.prompt(tx('past/ 스냅샷 아카이브 사유 (선택):', 'Reason for past/ snapshot archive (optional):'), tx('수동 스냅샷', 'Manual snapshot'));
+    const reason = await requestInput({
+      title: tx('past/ 스냅샷 아카이브', 'Archive Snapshot to past/'),
+      message: tx('보관 사유를 입력하세요 (선택)', 'Enter an archive reason (optional)'),
+      defaultValue: tx('수동 스냅샷', 'Manual snapshot'),
+      confirmLabel: tx('보관', 'Archive'),
+    });
     if (reason === null) return;
     try {
       await archiveVaultNote(path, reason, 'snapshot');
     } catch (err) {
       notify(`${tx('아카이빙 실패', 'Archive failed')}: ${String(err)}`, 'error');
+    }
+  };
+
+  const handlePickVault = async () => {
+    const res = await pickVaultFolder();
+    if (!res.canceled && !res.ok) {
+      notify(res.error || tx('볼트 폴더 변경 실패', 'Failed to change vault folder'), 'error');
     }
   };
 
@@ -158,6 +195,14 @@ export function FileExplorer() {
             className="tree-row"
             style={{ paddingLeft: 8 + depth * 13 }}
             onClick={() => toggleDir(node.path)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setContextMenu(null);
+              const x = Math.min(e.clientX, window.innerWidth - 210);
+              const y = Math.min(e.clientY, window.innerHeight - 140);
+              setFolderMenu({ x: Math.max(8, x), y: Math.max(8, y), folder: node });
+            }}
           >
             {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
             <FolderOpen size={14} style={{ color: 'var(--color-lavender)', flexShrink: 0 }} />
@@ -239,6 +284,9 @@ export function FileExplorer() {
           <button className="icon-btn" title={tx('새 폴더', 'New Folder')} onClick={() => void handleNewFolder()}>
             <FolderPlus size={14} />
           </button>
+          <button className="icon-btn" title={tx('모두 접기', 'Collapse All')} onClick={() => setExpanded({})}>
+            <ChevronsDownUp size={14} />
+          </button>
           <button className="icon-btn" title={tx('현재 노트 위치 펼치기', 'Reveal Active Note')} onClick={revealActive}>
             <Crosshair size={14} />
           </button>
@@ -279,11 +327,78 @@ export function FileExplorer() {
       <div className="explorer-tree">
         {filteredTree.map((n) => renderNode(n, 0))}
         {filteredTree.length === 0 && (
-          <div style={{ padding: 16, fontSize: 12.5, color: 'var(--text-faint)', textAlign: 'center' }}>
-            {tx('일치하는 파일이 없습니다.', 'No matching files.')}
-          </div>
+          filterLow ? (
+            <div style={{ padding: 16, fontSize: 12.5, color: 'var(--text-faint)', textAlign: 'center' }}>
+              {tx('일치하는 파일이 없습니다.', 'No matching files.')}
+            </div>
+          ) : (
+            <div style={{ padding: '20px 14px', fontSize: 12.5, color: 'var(--text-muted)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10, textAlign: 'center' }}>
+              <div style={{ fontWeight: 600, color: 'var(--text-normal)' }}>
+                {tx('볼트가 비어 있습니다', 'Your vault is empty')}
+              </div>
+              <div style={{ fontSize: 11.5, color: 'var(--text-faint)', lineHeight: 1.5 }}>
+                {tx('기존 옵시디언/마크다운 폴더를 열거나 첫 노트를 만들어 시작하세요.', 'Open an existing Markdown folder or create your first note.')}
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, width: '100%' }}>
+                {desktopEnabled && (
+                  <button className="ui-btn" style={{ justifyContent: 'center' }} onClick={() => void handlePickVault()}>
+                    <FolderOpen size={13} />
+                    {tx('기존 볼트 폴더 열기…', 'Open Existing Folder…')}
+                  </button>
+                )}
+                <button className="ui-btn primary" style={{ justifyContent: 'center' }} onClick={() => void createNewNote('')}>
+                  <FilePlus size={13} />
+                  {tx('첫 노트 만들기', 'Create First Note')}
+                </button>
+              </div>
+            </div>
+          )
         )}
       </div>
+
+      {folderMenu && (
+        <div
+          className="context-menu"
+          style={{ left: folderMenu.x, top: folderMenu.y }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const p = folderMenu.folder.path;
+              setFolderMenu(null);
+              setExpanded((prev) => ({ ...prev, [p]: true }));
+              void createNewNote(p);
+            }}
+          >
+            <FilePlus size={13} />
+            <span>{tx('이 폴더에 새 노트', 'New Note Here')}</span>
+          </button>
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const p = folderMenu.folder.path;
+              setFolderMenu(null);
+              void handleNewFolder(p);
+            }}
+          >
+            <FolderPlus size={13} />
+            <span>{tx('하위 폴더 만들기', 'New Subfolder')}</span>
+          </button>
+          <div className="context-menu-sep" />
+          <button
+            className="context-menu-item"
+            onClick={() => {
+              const f = folderMenu.folder;
+              setFolderMenu(null);
+              void handleRename(f.path, f.name);
+            }}
+          >
+            <Pencil size={13} />
+            <span>{tx('폴더 이름 변경', 'Rename Folder')}</span>
+          </button>
+        </div>
+      )}
 
       {contextMenu && (
         <div
@@ -332,6 +447,18 @@ export function FileExplorer() {
               <span>{tx('past/ 스냅샷 아카이브', 'Archive Snapshot to past/')}</span>
             </button>
           )}
+          <div className="context-menu-sep" />
+          <button
+            className="context-menu-item danger"
+            onClick={() => {
+              const p = contextMenu.node.path;
+              setContextMenu(null);
+              void deleteVaultEntry(p);
+            }}
+          >
+            <Trash2 size={13} />
+            <span>{tx('삭제 (휴지통 이동)', 'Move to Trash')}</span>
+          </button>
         </div>
       )}
     </div>

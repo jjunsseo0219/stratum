@@ -128,7 +128,7 @@ select {
   background: var(--bg-secondary);
   display: flex;
   flex-direction: column;
-  min-width: 200px;
+  min-width: 180px;
   max-width: 560px;
   min-height: 0;
   flex-shrink: 0;
@@ -219,6 +219,15 @@ select {
 }
 .ui-btn.primary:hover {
   filter: brightness(1.08);
+}
+.ui-btn.danger {
+  background: rgba(var(--color-red-rgb), 0.16);
+  border-color: rgba(var(--color-red-rgb), 0.55);
+  color: rgb(var(--color-red-rgb));
+}
+.ui-btn.danger:hover {
+  background: rgba(var(--color-red-rgb), 0.25);
+  color: #fff;
 }
 
 .ui-input {
@@ -337,7 +346,7 @@ select {
   flex: 1;
   display: flex;
   flex-direction: column;
-  min-width: 240px;
+  min-width: 180px;
   min-height: 180px;
   background: var(--bg-primary);
   position: relative;
@@ -996,13 +1005,90 @@ select {
   border: 1px solid var(--border-normal);
   box-shadow: var(--shadow-popover);
   border-radius: 8px;
-  padding: 8px 12px;
+  padding: 8px 10px 8px 12px;
   font-size: 12.5px;
+  color: var(--text-bright);
+  pointer-events: auto;
+  user-select: text;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(440px, calc(100vw - 32px));
+}
+.toast-close {
+  color: var(--text-faint);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  border-radius: 4px;
+  flex-shrink: 0;
+}
+.toast-close:hover {
+  background: var(--bg-hover);
   color: var(--text-bright);
 }
 .toast.error {
   border-color: rgba(var(--color-red-rgb), 0.5);
   color: rgb(var(--color-red-rgb));
+}
+.tab-dirty-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: rgb(var(--color-orange-rgb));
+  flex-shrink: 0;
+}
+.busy-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 7px;
+  background: var(--color-accent-soft);
+  border: 1px solid var(--color-accent-border);
+  color: var(--text-bright);
+  font-size: 12.5px;
+}
+@keyframes stratum-spin {
+  to { transform: rotate(360deg); }
+}
+.spin {
+  animation: stratum-spin 0.9s linear infinite;
+}
+@keyframes stratum-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+.pulse-text {
+  animation: stratum-pulse 1.3s ease-in-out infinite;
+}
+.context-menu-item.danger {
+  color: rgb(var(--color-red-rgb));
+}
+.context-menu-item.danger:hover:not(:disabled) {
+  background: rgba(var(--color-red-rgb), 0.14);
+  color: rgb(var(--color-red-rgb));
+}
+.chat-mention-item.selected {
+  background: var(--color-accent-soft);
+  color: var(--color-lavender);
+}
+@media (max-width: 1120px) {
+  .status-item.hide-narrow {
+    display: none;
+  }
+  .status-bar {
+    gap: 8px;
+    padding: 0 8px;
+    overflow: hidden;
+  }
+  .status-group {
+    gap: 8px;
+  }
+  .kanban-board {
+    grid-template-columns: repeat(5, minmax(190px, 1fr));
+  }
 }
 
 /* Unified 3D Graph */

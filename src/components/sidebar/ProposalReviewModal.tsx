@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -7,13 +7,16 @@ import {
   FileDiff,
   FileOutput,
   FileSearch,
+  FolderOpen,
+  Loader2,
   RefreshCw,
   X,
 } from 'lucide-react';
 import { api, ApiError } from '../../api/client';
-import { openWithDefaultApp } from '../../api/desktop';
+import { isDesktopApp, openWithDefaultApp, pickInboxFile } from '../../api/desktop';
 import { useI18n } from '../../i18n';
-import { useWorkspace } from '../../state/workspaceStore';
+import { useWorkspace, type ReviewSection } from '../../state/workspaceStore';
+import { MarkdownReadingView } from '../editor/MarkdownReadingView';
 import type {
   EditProposalDetail,
   EditProposalSummary,
@@ -22,10 +25,10 @@ import type {
   ProposalStatus,
 } from '../../types/vault';
 
-type ModalSection = 'proposals' | 'exams' | 'office';
+type ModalSection = ReviewSection;
 type FilterStatus = ProposalStatus | 'all';
 type ExamFilterStatus = 'review_needed' | 'queued' | 'approved' | 'all';
-const OFFICE_CATEGORIES_FALLBACK = ['notes'];
+const OFFICE_CATEGORIES_FALLBACK = ['converted'];
 
 const STATUS_LABEL: Record<ProposalStatus, string> = {
   pending: '대기중',
@@ -71,6 +74,10 @@ export function ProposalReviewModal() {
     config,
     modal,
     setModal,
+    proposalSection,
+    setProposalSection,
+    isPluginEnabled,
+    requestConfirm,
     openFile,
     openSplitPair,
     loadNote,
@@ -83,14 +90,24 @@ export function ProposalReviewModal() {
     notify,
   } = useWorkspace();
 
-  const [section, setSection] = useState<ModalSection>('proposals');
+  const examEnabled = isPluginEnabled('exam-analyzer');
+  const officeEnabled = isPluginEnabled('office-converter');
+  const section: ModalSection =
+    proposalSection === 'exams' && !examEnabled
+      ? 'proposals'
+      : proposalSection === 'office' && !officeEnabled
+        ? 'proposals'
+        : proposalSection;
+  const setSection = setProposalSection;
 
   // Diff proposals state
   const [filter, setFilter] = useState<FilterStatus>('pending');
   const [items, setItems] = useState<EditProposalSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [batchBusy, setBatchBusy] = useState(false);
   const [detail, setDetail] = useState<EditProposalDetail | null>(null);
-  const [view, setView] = useState<'diff' | 'edit' | 'user-diff' | 'proposed' | 'current'>('diff');
+  const [view, setView] = useState<'diff' | 'preview' | 'edit' | 'user-diff' | 'proposed' | 'current'>('diff');
   const [editableContent, setEditableContent] = useState('');
   const [loadingList, setLoadingList] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -110,7 +127,7 @@ export function ProposalReviewModal() {
   const [officeItems, setOfficeItems] = useState<InboxItem[]>([]);
   const [officePathInput, setOfficePathInput] = useState('');
   const officeCategories = config?.categories?.length ? config.categories : OFFICE_CATEGORIES_FALLBACK;
-  const [officeCategory, setOfficeCategory] = useState(officeCategories[0] || 'notes');
+  const [officeCategory, setOfficeCategory] = useState(officeCategories[0] || 'converted');
   const [officeBusy, setOfficeBusy] = useState(false);
 
   const fetchList = useCallback(
@@ -158,10 +175,38 @@ export function ProposalReviewModal() {
 
   useEffect(() => {
     if (modal !== 'proposals') return;
-    if (pendingProposalsCount === 0 && reviewExamsCount > 0) {
+    if (proposalSection === 'proposals' && pendingProposalsCount === 0 && examEnabled && reviewExamsCount > 0) {
       setSection('exams');
     }
   }, [modal]);
+
+  useEffect(() => {
+    setCheckedIds([]);
+  }, [modal, filter]);
+
+  useEffect(() => {
+    if (modal !== 'proposals' || section !== 'proposals') return;
+    const onKey = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowDown' && items.length > 0) {
+        e.preventDefault();
+        const cur = items.findIndex((x) => x.id === selectedId);
+        const next = Math.min(items.length - 1, cur < 0 ? 0 : cur + 1);
+        setSelectedId(items[next].id);
+      } else if (e.key === 'ArrowUp' && items.length > 0) {
+        e.preventDefault();
+        const cur = items.findIndex((x) => x.id === selectedId);
+        const next = Math.max(0, cur <= 0 ? 0 : cur - 1);
+        setSelectedId(items[next].id);
+      } else if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && detail && detail.status === 'pending' && !submitting) {
+        e.preventDefault();
+        void handleAccept(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [modal, section, items, selectedId, detail, submitting]);
 
   useEffect(() => {
     if (modal !== 'proposals') return;
@@ -218,6 +263,18 @@ export function ProposalReviewModal() {
 
   const handleAccept = async (force: boolean) => {
     if (!detail) return;
+    if (force) {
+      const ok = await requestConfirm({
+        title: tx('강제 덮어쓰기 확인', 'Force Overwrite Confirmation'),
+        message: tx(
+          `"${detail.path}" 노트가 제안 생성 이후 수정되었습니다.\n그래도 AI 제안으로 덮어쓸까요? (현재 본문은 복구 스냅샷에 자동 백업됩니다.)`,
+          `"${detail.path}" was modified after this proposal was created.\nOverwrite anyway? (Current content will be backed up.)`
+        ),
+        confirmLabel: tx('강제 덮어쓰기', 'Force Overwrite'),
+        danger: true,
+      });
+      if (!ok) return;
+    }
     setSubmitting(true);
     setConflictMsg('');
     try {
@@ -233,17 +290,53 @@ export function ProposalReviewModal() {
         refreshGitStatus(),
         refreshProposalsCount(),
       ]);
-      notify(isUserEdited ? `수정본 반영 및 판단 이력 저장 완료: ${detail.path}` : `수정 제안 수락 및 적용 완료: ${detail.path}`);
+      notify(isUserEdited ? tx(`수정본 반영 및 판단 이력 저장 완료: ${detail.path}`, `Saved edited proposal: ${detail.path}`) : tx(`수정 제안 수락 및 적용 완료: ${detail.path}`, `Accepted proposal: ${detail.path}`));
       setRejectNote('');
       await fetchList(filter === 'pending' ? null : detail.id);
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) {
         setConflictMsg(err.message);
       } else {
-        notify(`수락 실패: ${String(err)}`, 'error');
+        notify(`${tx('수락 실패', 'Accept failed')}: ${String(err)}`, 'error');
       }
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const pendingItems = items.filter((it) => it.status === 'pending');
+  const lowRiskPendingIds = pendingItems.filter((it) => it.risk_level === 'low').map((it) => it.id);
+
+  const toggleChecked = (id: string) => {
+    setCheckedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  const handleBatch = async (action: 'accept' | 'reject', ids: string[]) => {
+    if (ids.length === 0) return;
+    if (action === 'reject') {
+      const ok = await requestConfirm({
+        title: tx('선택 제안 일괄 거절', 'Reject Selected Proposals'),
+        message: tx(`선택한 ${ids.length}건의 제안을 거절할까요?`, `Reject ${ids.length} selected proposals?`),
+        confirmLabel: tx('거절', 'Reject'),
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    setBatchBusy(true);
+    try {
+      const res = await api.batchProposals(action, ids, rejectNote.trim());
+      await Promise.all([refreshTree(), refreshGitStatus(), refreshProposalsCount(), fetchList(null)]);
+      setCheckedIds([]);
+      const conflictNote = res.conflicts.length > 0 ? tx(` · 충돌 보류 ${res.conflicts.length}건`, ` · ${res.conflicts.length} conflicted`) : '';
+      const errNote = res.errors.length > 0 ? tx(` · 실패 ${res.errors.length}건`, ` · ${res.errors.length} failed`) : '';
+      notify(
+        `${tx(action === 'accept' ? '일괄 수락 완료' : '일괄 거절 완료', action === 'accept' ? 'Batch accepted' : 'Batch rejected')}: ${res.succeeded.length}${tx('건', '')}${conflictNote}${errNote}`,
+        res.errors.length > 0 ? 'error' : 'info'
+      );
+    } catch (err) {
+      notify(`${tx('일괄 처리 실패', 'Batch failed')}: ${String(err)}`, 'error');
+    } finally {
+      setBatchBusy(false);
     }
   };
 
@@ -271,6 +364,51 @@ export function ProposalReviewModal() {
       await fetchExams();
     } catch (err) {
       notify(`스캔 실패: ${String(err)}`, 'error');
+    } finally {
+      setExamBusy(false);
+    }
+  };
+
+  const examFileInputRef = useRef<HTMLInputElement | null>(null);
+  const officeFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleExamPickFile = async () => {
+    if (isDesktopApp()) {
+      setExamBusy(true);
+      try {
+        const picked = await pickInboxFile('exam-analyzer');
+        if (picked.canceled) return;
+        if (!picked.ok || !picked.inboxPath) {
+          notify(`파일 선택 실패: ${picked.error || '알 수 없는 오류'}`, 'error');
+          return;
+        }
+        const res = await api.examAnalyze({ file_path: picked.inboxPath });
+        await Promise.all([fetchExams(), refreshReviewExamsCount(), refreshTree()]);
+        notify(res.duplicate ? '이미 등록된 동일 시험지입니다.' : `시험지 분석 완료: ${res.item.filename}`);
+      } catch (err) {
+        notify(`시험지 분석 실패: ${String(err)}`, 'error');
+      } finally {
+        setExamBusy(false);
+      }
+      return;
+    }
+    examFileInputRef.current?.click();
+  };
+
+  const handleExamFileUploaded = async (file: File | undefined) => {
+    if (!file) return;
+    setExamBusy(true);
+    try {
+      const staged = await api.inboxUpload(file, 'exam-analyzer');
+      if (staged.duplicate && staged.item.status !== 'queued') {
+        notify('이미 등록된 동일 시험지입니다.');
+      } else {
+        await api.examAnalyze({ item_id: staged.item.id });
+        notify(`시험지 분석 완료: ${staged.item.filename}`);
+      }
+      await Promise.all([fetchExams(), refreshReviewExamsCount(), refreshTree()]);
+    } catch (err) {
+      notify(`시험지 업로드/분석 실패: ${String(err)}`, 'error');
     } finally {
       setExamBusy(false);
     }
@@ -336,6 +474,52 @@ export function ProposalReviewModal() {
     }
   };
 
+  const handleOfficePickFile = async () => {
+    if (isDesktopApp()) {
+      setOfficeBusy(true);
+      try {
+        const picked = await pickInboxFile('office-converter');
+        if (picked.canceled) return;
+        if (!picked.ok || !picked.inboxPath) {
+          notify(`파일 선택 실패: ${picked.error || '알 수 없는 오류'}`, 'error');
+          return;
+        }
+        const res = await api.officeConvert({
+          file_path: picked.inboxPath,
+          category: officeCategory,
+          render_pdf: true,
+        });
+        await Promise.all([fetchOffice(), refreshTree()]);
+        notify(res.duplicate ? '이미 변환된 동일 문서입니다.' : `문서 변환 완료: ${res.item.filename}`);
+      } catch (err) {
+        notify(`문서 변환 실패: ${String(err)}`, 'error');
+      } finally {
+        setOfficeBusy(false);
+      }
+      return;
+    }
+    officeFileInputRef.current?.click();
+  };
+
+  const handleOfficeFileUploaded = async (file: File | undefined) => {
+    if (!file) return;
+    setOfficeBusy(true);
+    try {
+      const staged = await api.inboxUpload(file, 'office-converter');
+      if (staged.duplicate && staged.item.status === 'converted') {
+        notify('이미 변환된 동일 문서입니다.');
+      } else {
+        await api.officeConvert({ item_id: staged.item.id, category: officeCategory, render_pdf: true });
+        notify(`문서 변환 완료: ${staged.item.filename}`);
+      }
+      await Promise.all([fetchOffice(), refreshTree()]);
+    } catch (err) {
+      notify(`문서 업로드/변환 실패: ${String(err)}`, 'error');
+    } finally {
+      setOfficeBusy(false);
+    }
+  };
+
   const handleOfficeSubmitAndConvert = async () => {
     const p = officePathInput.trim();
     if (!p) return;
@@ -394,26 +578,30 @@ export function ProposalReviewModal() {
         <div className="modal-head">
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flexWrap: 'wrap' }}>
             <FileDiff size={16} style={{ color: 'var(--color-lavender)' }} />
-            <strong style={{ fontSize: 14.5 }}>검수 센터</strong>
+            <strong style={{ fontSize: 14.5 }}>{tx('검수 센터', 'Review Center')}</strong>
             <div className="md-mode-seg">
               <button
                 className={`md-mode-btn ${section === 'proposals' ? 'active' : ''}`}
                 onClick={() => setSection('proposals')}
               >
-                Diff 제안 {pendingProposalsCount > 0 ? `(${pendingProposalsCount})` : ''}
+                {tx('AI 수정 제안', 'AI Proposals')} {pendingProposalsCount > 0 ? `(${pendingProposalsCount})` : ''}
               </button>
-              <button
-                className={`md-mode-btn ${section === 'exams' ? 'active' : ''}`}
-                onClick={() => setSection('exams')}
-              >
-                시험지 검수 {reviewExamsCount > 0 ? `(${reviewExamsCount})` : ''}
-              </button>
-              <button
-                className={`md-mode-btn ${section === 'office' ? 'active' : ''}`}
-                onClick={() => setSection('office')}
-              >
-                문서 변환
-              </button>
+              {examEnabled && (
+                <button
+                  className={`md-mode-btn ${section === 'exams' ? 'active' : ''}`}
+                  onClick={() => setSection('exams')}
+                >
+                  {tx('시험지 검수', 'Exam Review')} {reviewExamsCount > 0 ? `(${reviewExamsCount})` : ''}
+                </button>
+              )}
+              {officeEnabled && (
+                <button
+                  className={`md-mode-btn ${section === 'office' ? 'active' : ''}`}
+                  onClick={() => setSection('office')}
+                >
+                  {tx('문서 변환', 'Doc Converter')}
+                </button>
+              )}
             </div>
             {section === 'proposals' && (
               <div className="md-mode-seg">
@@ -437,6 +625,45 @@ export function ProposalReviewModal() {
         {section === 'proposals' ? (
           <div style={{ display: 'grid', gridTemplateColumns: '280px 1fr', flex: 1, minHeight: 440, overflow: 'hidden' }}>
             <div style={{ borderRight: '1px solid var(--border-subtle)', overflowY: 'auto', padding: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {filter === 'pending' && pendingItems.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, paddingBottom: 6, borderBottom: '1px solid var(--border-subtle)' }}>
+                  <button
+                    className="chip"
+                    onClick={() =>
+                      setCheckedIds(checkedIds.length === pendingItems.length ? [] : pendingItems.map((it) => it.id))
+                    }
+                  >
+                    {checkedIds.length === pendingItems.length ? tx('전체 해제', 'Deselect') : tx('전체 선택', 'Select all')}
+                  </button>
+                  {lowRiskPendingIds.length > 0 && (
+                    <button
+                      className="chip ok"
+                      disabled={batchBusy}
+                      onClick={() => void handleBatch('accept', lowRiskPendingIds)}
+                    >
+                      {tx(`저위험 수락 (${lowRiskPendingIds.length})`, `Accept low-risk (${lowRiskPendingIds.length})`)}
+                    </button>
+                  )}
+                  {checkedIds.length > 0 && (
+                    <>
+                      <button
+                        className="chip accent"
+                        disabled={batchBusy}
+                        onClick={() => void handleBatch('accept', checkedIds)}
+                      >
+                        {tx(`선택 수락 (${checkedIds.length})`, `Accept (${checkedIds.length})`)}
+                      </button>
+                      <button
+                        className="chip warn"
+                        disabled={batchBusy}
+                        onClick={() => void handleBatch('reject', checkedIds)}
+                      >
+                        {tx('거절', 'Reject')}
+                      </button>
+                    </>
+                  )}
+                </div>
+              )}
               {loadingList && (
                 <div style={{ padding: 14, fontSize: 12.5, color: 'var(--text-faint)' }}>{tx('목록을 불러오는 중...', 'Loading proposals...')}</div>
               )}
@@ -455,6 +682,15 @@ export function ProposalReviewModal() {
                       style={{ padding: '8px 10px' }}
                       onClick={() => setSelectedId(item.id)}
                     >
+                      {item.status === 'pending' && (
+                        <input
+                          type="checkbox"
+                          checked={checkedIds.includes(item.id)}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={() => toggleChecked(item.id)}
+                          style={{ marginTop: 3, flexShrink: 0 }}
+                        />
+                      )}
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 3 }}>
                           <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--text-bright)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -535,23 +771,26 @@ export function ProposalReviewModal() {
                     </div>
                     <div className="md-mode-seg" style={{ flexShrink: 0 }}>
                       <button className={`md-mode-btn ${view === 'diff' ? 'active' : ''}`} onClick={() => setView('diff')}>
-                        변경점 (Diff)
+                        {tx('변경점', 'Diff')}
+                      </button>
+                      <button className={`md-mode-btn ${view === 'preview' ? 'active' : ''}`} onClick={() => setView('preview')}>
+                        {tx('미리보기', 'Preview')}
                       </button>
                       {detail.status === 'pending' && (
                         <button className={`md-mode-btn ${view === 'edit' ? 'active' : ''}`} onClick={() => setView('edit')}>
-                          수정 후 반영{isUserEdited ? ' *' : ''}
+                          {tx('수정 후 반영', 'Edit')}{isUserEdited ? ' *' : ''}
                         </button>
                       )}
                       {detail.user_modified && (
                         <button className={`md-mode-btn ${view === 'user-diff' ? 'active' : ''}`} onClick={() => setView('user-diff')}>
-                          AI 원안 ↔ 내 수정본
+                          {tx('AI 원안 ↔ 내 수정본', 'AI vs Edited')}
                         </button>
                       )}
                       <button className={`md-mode-btn ${view === 'proposed' ? 'active' : ''}`} onClick={() => setView('proposed')}>
-                        제안 원문
+                        {tx('제안 원문', 'Proposed')}
                       </button>
                       <button className={`md-mode-btn ${view === 'current' ? 'active' : ''}`} onClick={() => setView('current')}>
-                        현재 원문
+                        {tx('현재 원문', 'Current')}
                       </button>
                     </div>
                   </div>
@@ -608,6 +847,11 @@ export function ProposalReviewModal() {
                       ))}
                     </div>
                   )
+                )}
+                {!loadingDetail && detail && view === 'preview' && (
+                  <div style={{ padding: '16px 22px', fontFamily: 'var(--font-ui)' }}>
+                    <MarkdownReadingView body={(isUserEdited ? editableContent : detail.proposed_content).replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '')} />
+                  </div>
                 )}
                 {!loadingDetail && detail && view === 'edit' && detail.status === 'pending' && (
                   <textarea
@@ -719,24 +963,50 @@ export function ProposalReviewModal() {
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <input
+                ref={examFileInputRef}
+                type="file"
+                accept=".pdf,.png,.jpg,.jpeg,.webp"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  void handleExamFileUploaded(f);
+                }}
+              />
+              <button
+                className="ui-btn primary"
+                disabled={examBusy}
+                onClick={() => void handleExamPickFile()}
+                style={{ flexShrink: 0 }}
+              >
+                <FolderOpen size={14} />
+                파일 선택…
+              </button>
+              <input
                 className="ui-input"
-                placeholder="PDF 또는 스캔 이미지 절대경로 입력 (예: C:\...\midterm.pdf)"
+                placeholder="inbox/exam 내부 파일 경로 입력"
                 value={examPathInput}
                 onChange={(e) => setExamPathInput(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && void handleExamSubmitAndAnalyze()}
               />
               <button
-                className="ui-btn primary"
+                className="ui-btn"
                 disabled={examBusy || !examPathInput.trim()}
                 onClick={() => void handleExamSubmitAndAnalyze()}
               >
                 <FileSearch size={14} />
-                투입 및 분석
+                분석
               </button>
             </div>
+            {examBusy && (
+              <div className="busy-banner">
+                <Loader2 size={14} className="spin" />
+                <span>{tx('시험지 파일을 분석·압축하는 중입니다… 큰 파일은 최대 30초 정도 소요될 수 있습니다.', 'Analyzing and compressing exam file… This may take up to 30 seconds.')}</span>
+              </div>
+            )}
             {examInboxDir && (
               <div style={{ fontSize: 11.5, color: 'var(--text-faint)' }}>
-                감시 폴더: `{examInboxDir}\exam`
+                {tx('감시 폴더', 'Watch folder')}: `{examInboxDir}\exam`
               </div>
             )}
 
@@ -763,7 +1033,11 @@ export function ProposalReviewModal() {
                         <span className={`chip ${EXAM_STATUS_CLASS[item.status] || ''}`}>
                           {EXAM_STATUS_LABEL[item.status] || item.status}
                         </span>
-                        {item.analysis_mode && <span className="chip">{item.analysis_mode}</span>}
+                        {item.analysis_mode && (
+                          <span className="chip" title={item.analysis_mode}>
+                            {item.analysis_mode === 'structured-draft' ? tx('초안 추출', 'Draft') : item.analysis_mode === 'cli' ? tx('AI 분석', 'AI') : item.analysis_mode}
+                          </span>
+                        )}
                       </div>
                       <span style={{ fontSize: 11, color: 'var(--text-faint)', flexShrink: 0 }}>
                         {item.updated_at.replace('T', ' ').slice(0, 16)}
@@ -848,24 +1122,50 @@ export function ProposalReviewModal() {
 
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <input
+                ref={officeFileInputRef}
+                type="file"
+                accept=".hwpx,.hwp,.docx,.pptx,.xlsx,.csv"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  void handleOfficeFileUploaded(f);
+                }}
+              />
+              <button
+                className="ui-btn primary"
+                disabled={officeBusy}
+                onClick={() => void handleOfficePickFile()}
+                style={{ flexShrink: 0 }}
+              >
+                <FolderOpen size={14} />
+                파일 선택…
+              </button>
+              <input
                 className="ui-input"
-                placeholder=".hwpx / .hwp / .docx / .pptx / .xlsx / .csv 절대경로 입력"
+                placeholder="inbox/office 내부 파일 경로 입력"
                 value={officePathInput}
                 onChange={(e) => setOfficePathInput(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && void handleOfficeSubmitAndConvert()}
               />
               <button
-                className="ui-btn primary"
+                className="ui-btn"
                 disabled={officeBusy || !officePathInput.trim()}
                 onClick={() => void handleOfficeSubmitAndConvert()}
               >
                 <FileOutput size={14} />
-                투입 및 변환
+                변환
               </button>
             </div>
+            {officeBusy && (
+              <div className="busy-banner">
+                <Loader2 size={14} className="spin" />
+                <span>{tx('문서를 마크다운으로 변환하는 중입니다… 큰 문서나 PDF 생성 시 최대 45초 소요될 수 있습니다.', 'Converting document to Markdown… This may take up to 45 seconds.')}</span>
+              </div>
+            )}
             {officeHealth?.inbox_dir && (
               <div style={{ fontSize: 11.5, color: 'var(--text-faint)' }}>
-                감시 폴더: `{officeHealth.inbox_dir}`
+                {tx('감시 폴더', 'Watch folder')}: `{officeHealth.inbox_dir}`
               </div>
             )}
 

@@ -90,6 +90,8 @@ def read_wiki_note(path: str) -> str:
     vault = stratum_bridge.get_vault_root()
     try:
         rel = stratum_bridge.normalize_vault_rel_path(path, vault)
+        if not rel.lower().endswith(".md"):
+            return _json({"ok": False, "error": "Only .md notes may be read"})
         fp = (vault / rel).resolve()
         if not fp.is_file():
             return _json({"ok": False, "error": f"Note not found: {rel}"})
@@ -121,7 +123,7 @@ def propose_edit(
     return _json(
         stratum_bridge.propose_edit(
             path=path,
-            new_content=new_content,
+            content=new_content,
             reason=reason,
             source=source,
             require_review=require_review,
@@ -137,8 +139,8 @@ def list_pending_reviews() -> str:
 
 @server.tool()
 def inbox_submit(file_path: str, plugin: str = "office-converter") -> str:
-    """Submit a local PDF or Office file into Stratum's automation inbox."""
-    return _json(stratum_bridge.inbox_submit(file_path=file_path, plugin=plugin))
+    """Submit a file already inside Stratum's INBOX_DIR into the automation queue."""
+    return _json(stratum_bridge.inbox_submit(file_path=file_path, plugin_id=plugin))
 
 
 @server.tool()
@@ -148,9 +150,9 @@ def automation_status(limit: int = 20) -> str:
 
 
 @server.tool()
-def automation_run_now(include_sweep: bool = True) -> str:
+def automation_run_now(force_immediate: bool = True) -> str:
     """Trigger one immediate cycle of Stratum's automation worker."""
-    return _json(stratum_bridge.automation_run_now(include_sweep=include_sweep))
+    return _json(stratum_bridge.automation_run_now(force_immediate=force_immediate))
 
 
 @server.tool()
@@ -222,15 +224,39 @@ def handoff_list(status: str = "", assignee: str = "", area: str = "") -> str:
 
 
 @server.tool()
-def exam_analyze(file_path: str = "", dry_run: bool = False) -> str:
-    """Queue or run the exam-analyzer plugin on a PDF or image file."""
-    return _json(stratum_bridge.exam_analyze(file_path=file_path, dry_run=dry_run))
+def exam_analyze(
+    item_id: str = "",
+    file_path: str = "",
+    dpi: int = 165,
+    jpeg_quality: int = 75,
+) -> str:
+    """Queue or run the exam-analyzer plugin on a PDF or image file inside INBOX_DIR."""
+    return _json(
+        stratum_bridge.exam_analyze(
+            item_id=item_id,
+            file_path=file_path,
+            dpi=dpi,
+            jpeg_quality=jpeg_quality,
+        )
+    )
 
 
 @server.tool()
-def office_convert(file_path: str = "", category: str = "프로젝트") -> str:
-    """Queue or run the office-converter plugin on HWP/HWPX/DOCX/PPTX/XLSX/CSV."""
-    return _json(stratum_bridge.office_convert(file_path=file_path, category=category))
+def office_convert(
+    item_id: str = "",
+    file_path: str = "",
+    category: str = "프로젝트",
+    render_pdf: bool = True,
+) -> str:
+    """Queue or run the office-converter plugin on HWP/HWPX/DOCX/PPTX/XLSX/CSV inside INBOX_DIR."""
+    return _json(
+        stratum_bridge.office_convert(
+            item_id=item_id,
+            file_path=file_path,
+            category=category,
+            render_pdf=render_pdf,
+        )
+    )
 
 
 @server.tool()
@@ -262,9 +288,13 @@ def generate_chronicle_report(
     period: str = "quarter",
     category: str = "",
     include_lint: bool = False,
-    save_to_vault: bool = True,
+    save_to_vault: bool = False,
 ) -> str:
-    """Generate a retrospective Markdown report from the Decision Chronicle."""
+    """Generate a retrospective Markdown report from the Decision Chronicle.
+
+    When save_to_vault=True, routes through Stratum's proposal queue rather than
+    overwriting vault files directly.
+    """
     return _json(
         stratum_bridge.generate_chronicle_report(
             period=period,

@@ -142,7 +142,9 @@ class TestOfficePhase2B(unittest.TestCase):
         config.PLUGIN_STATE_FILE = (self.app_data / "plugin-state.json").resolve()
         config.PLUGINS_DIR = (ROOT_DIR / "plugins").resolve()
         config.USE_REAL_RAG = False
+        config.ALLOW_INSECURE_NO_AUTH = True
         config.AUTH_TOKEN = ""
+        config.AGENT_TOKEN = ""
 
         srv_main.vault_service.invalidate_index()
         srv_main.graph_bridge.invalidate()
@@ -194,44 +196,68 @@ class TestOfficePhase2B(unittest.TestCase):
         # Ensure table text was not duplicated as a separate paragraph
         self.assertEqual(hwpx_md.count("수학"), 1)
 
-        with tempfile.TemporaryDirectory() as src_tmp:
-            src = Path(src_tmp)
-            docx_fp = src / "report.docx"
-            pptx_fp = src / "deck.pptx"
-            xlsx_fp = src / "scores.xlsx"
-            csv_fp = src / "list.csv"
-            _make_sample_docx(docx_fp)
-            _make_sample_pptx(pptx_fp)
-            _make_sample_xlsx(xlsx_fp)
-            csv_fp.write_text("항목,값\n예산,10000\n", encoding="utf-8-sig")
+        src = office_dir
+        docx_fp = src / "report.docx"
+        pptx_fp = src / "deck.pptx"
+        xlsx_fp = src / "scores.xlsx"
+        csv_fp = src / "list.csv"
+        _make_sample_docx(docx_fp)
+        _make_sample_pptx(pptx_fp)
+        _make_sample_xlsx(xlsx_fp)
+        csv_fp.write_text("항목,값\n예산,10000\n", encoding="utf-8-sig")
 
-            r_docx = self.client.post("/api/office/convert", json={"file_path": str(docx_fp), "category": "수행평가", "render_pdf": False})
-            self.assertEqual(r_docx.status_code, 200)
-            docx_md = (self.vault / r_docx.json()["item"]["output_note_path"]).read_text(encoding="utf-8")
-            self.assertIn("# 수행평가 보고서 제목", docx_md)
-            self.assertIn("| 실험A | 성공 |", docx_md)
+        r_docx = self.client.post("/api/office/convert", json={"file_path": str(docx_fp), "category": "수행평가", "render_pdf": False})
+        self.assertEqual(r_docx.status_code, 200)
+        docx_md = (self.vault / r_docx.json()["item"]["output_note_path"]).read_text(encoding="utf-8")
+        self.assertIn("# 수행평가 보고서 제목", docx_md)
+        self.assertIn("| 실험A | 성공 |", docx_md)
 
-            r_pptx = self.client.post("/api/office/convert", json={"file_path": str(pptx_fp), "category": "학생자치", "render_pdf": False})
-            self.assertEqual(r_pptx.status_code, 200)
-            pptx_md = (self.vault / r_pptx.json()["item"]["output_note_path"]).read_text(encoding="utf-8")
-            self.assertIn("## 슬라이드 1", pptx_md)
-            self.assertIn("두 번째 슬라이드 결론", pptx_md)
+        r_pptx = self.client.post("/api/office/convert", json={"file_path": str(pptx_fp), "category": "학생자치", "render_pdf": False})
+        self.assertEqual(r_pptx.status_code, 200)
+        pptx_md = (self.vault / r_pptx.json()["item"]["output_note_path"]).read_text(encoding="utf-8")
+        self.assertIn("## 슬라이드 1", pptx_md)
+        self.assertIn("두 번째 슬라이드 결론", pptx_md)
 
-            r_xlsx = self.client.post("/api/office/convert", json={"file_path": str(xlsx_fp), "category": "내신", "render_pdf": False})
-            self.assertEqual(r_xlsx.status_code, 200)
-            xlsx_md = (self.vault / r_xlsx.json()["item"]["output_note_path"]).read_text(encoding="utf-8")
-            self.assertIn("## 시트: 성적표", xlsx_md)
-            self.assertIn("| 홍길동 | 99 |  | 우수 |", xlsx_md)
+        r_xlsx = self.client.post("/api/office/convert", json={"file_path": str(xlsx_fp), "category": "내신", "render_pdf": False})
+        self.assertEqual(r_xlsx.status_code, 200)
+        xlsx_md = (self.vault / r_xlsx.json()["item"]["output_note_path"]).read_text(encoding="utf-8")
+        self.assertIn("## 시트: 성적표", xlsx_md)
+        self.assertIn("| 홍길동 | 99 |  | 우수 |", xlsx_md)
 
-            r_csv = self.client.post("/api/office/convert", json={"file_path": str(csv_fp), "category": "프로젝트", "render_pdf": False})
-            self.assertEqual(r_csv.status_code, 200)
-            csv_md = (self.vault / r_csv.json()["item"]["output_note_path"]).read_text(encoding="utf-8")
-            self.assertIn("| 예산 | 10000 |", csv_md)
+        r_csv = self.client.post("/api/office/convert", json={"file_path": str(csv_fp), "category": "프로젝트", "render_pdf": False})
+        self.assertEqual(r_csv.status_code, 200)
+        csv_md = (self.vault / r_csv.json()["item"]["output_note_path"]).read_text(encoding="utf-8")
+        self.assertIn("| 예산 | 10000 |", csv_md)
 
-            # Duplicate resubmit returns duplicate=True without creating a second note
-            dup = self.client.post("/api/office/convert", json={"file_path": str(csv_fp), "category": "프로젝트", "render_pdf": False})
-            self.assertEqual(dup.status_code, 200)
-            self.assertTrue(dup.json()["duplicate"])
+        # Duplicate resubmit returns duplicate=True without creating a second note
+        dup = self.client.post("/api/office/convert", json={"file_path": str(csv_fp), "category": "프로젝트", "render_pdf": False})
+        self.assertEqual(dup.status_code, 200)
+        self.assertTrue(dup.json()["duplicate"])
+
+    def test_office_dynamic_category_and_friendly_error(self) -> None:
+        office_dir = self.inbox / "office"
+        office_dir.mkdir(parents=True, exist_ok=True)
+        docx_fp = office_dir / "custom_cat.docx"
+        _make_sample_docx(docx_fp)
+
+        # User-specified custom category must be honored (no silent '수행평가' override)
+        r_ok = self.client.post(
+            "/api/office/convert",
+            json={"file_path": str(docx_fp), "category": "notes", "render_pdf": False},
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        out_path = r_ok.json()["item"]["output_note_path"]
+        self.assertTrue(out_path.startswith("notes/"), f"Expected notes/, got {out_path}")
+
+        # Corrupted DOCX returns HTTP 400 with user-friendly message (never 500)
+        bad_fp = office_dir / "corrupt.docx"
+        bad_fp.write_bytes(b"NOT_A_VALID_ZIP_DOCX")
+        r_bad = self.client.post(
+            "/api/office/convert",
+            json={"file_path": str(bad_fp), "category": "notes", "render_pdf": False},
+        )
+        self.assertEqual(r_bad.status_code, 400)
+        self.assertIn("손상", r_bad.json()["error"])
 
 
 if __name__ == "__main__":

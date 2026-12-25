@@ -7,7 +7,7 @@ import type { RecoverySnapshotFull, RecoverySnapshotMeta } from '../../types/vau
 
 export function RecoveryModal() {
   const { tx } = useI18n();
-  const { modal, setModal, activeNotePath, loadNote, notify } = useWorkspace();
+  const { modal, setModal, activeNotePath, loadNote, requestConfirm, notify } = useWorkspace();
   const [list, setList] = useState<RecoverySnapshotMeta[]>([]);
   const [selected, setSelected] = useState<RecoverySnapshotFull | null>(null);
 
@@ -29,6 +29,15 @@ export function RecoveryModal() {
 
   const restore = async () => {
     if (!activeNotePath || !selected) return;
+    const ok = await requestConfirm({
+      title: tx('스냅샷 복원', 'Restore Snapshot'),
+      message: tx(
+        `현재 노트를 ${selected.timestamp_str} 시점으로 덮어쓸까요?\n(현재 본문도 새 스냅샷으로 자동 백업됩니다.)`,
+        `Overwrite active note with snapshot from ${selected.timestamp_str}?\n(Current content is also backed up.)`
+      ),
+      confirmLabel: tx('복원', 'Restore'),
+    });
+    if (!ok) return;
     try {
       await api.recoveryRestore(activeNotePath, selected.id);
       await loadNote(activeNotePath, true);

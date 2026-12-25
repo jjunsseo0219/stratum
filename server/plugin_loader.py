@@ -161,3 +161,16 @@ class PluginLoader:
         enabled_map[plugin_id] = bool(enabled)
         self._write_state(enabled_map)
         return self.get_plugin(plugin_id)
+
+    def require_permission(self, plugin_id: str, permission: str) -> dict[str, Any]:
+        """Ensure plugin is valid, enabled, and declares the required manifest permission."""
+        try:
+            plugin = self.get_plugin(plugin_id)
+        except FileNotFoundError as exc:
+            raise ValueError(f"{plugin_id} 플러그인을 찾을 수 없습니다.") from exc
+        if not plugin.get("valid") or not plugin.get("enabled"):
+            raise ValueError(f"{plugin_id} 플러그인이 비활성화되어 있습니다. 설정에서 활성화하세요.")
+        perms = set(plugin.get("permissions") or [])
+        if permission not in perms:
+            raise PermissionError(f"플러그인 '{plugin_id}'에 '{permission}' 권한이 없습니다.")
+        return plugin
