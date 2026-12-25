@@ -29,16 +29,19 @@ def _now_iso() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
 def _mirror_proposal_backup(fp: Path, raw_json: str) -> None:
-    """Best-effort mirror of a proposal JSON record to Google Drive backup dir."""
+    """Best-effort mirror of a proposal JSON record to the audit backup directory."""
     backup_dir = config.PROPOSALS_BACKUP_DIR
     explicit_env = bool(os.environ.get("STRATUM_PROPOSALS_BACKUP_DIR", "").strip())
     try:
         # Avoid creating folders on an unmounted default drive letter unless explicitly configured
-        if not explicit_env and not backup_dir.drive:
-            return
-        if not explicit_env and not Path(backup_dir.drive + "\\").exists():
-            return
+        if _is_windows() and not explicit_env:
+            if not backup_dir.drive or not Path(backup_dir.drive + "\\").exists():
+                return
         backup_dir.mkdir(parents=True, exist_ok=True)
         dest = (backup_dir / fp.name).resolve()
         tmp = dest.with_suffix(dest.suffix + ".tmp_stratum")

@@ -16,10 +16,57 @@ import { ChildProcess, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
+
+function loadDotEnv(envPath: string): void {
+  if (process.env.STRATUM_DISABLE_DOTENV?.trim() === '1') {
+    return;
+  }
+  try {
+    if (!fs.existsSync(envPath) || !fs.statSync(envPath).isFile()) {
+      return;
+    }
+    const text = fs.readFileSync(envPath, 'utf-8');
+    for (const rawLine of text.split(/\r?\n/)) {
+      let line = rawLine.trim();
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('export ')) {
+        line = line.slice(7).trim();
+      }
+      const eqIdx = line.indexOf('=');
+      if (eqIdx === -1) continue;
+      const key = line.slice(0, eqIdx).trim();
+      if (!key) continue;
+      let val = line.slice(eqIdx + 1).trim();
+      if (
+        val.length >= 2 &&
+        val[0] === val[val.length - 1] &&
+        (val[0] === '"' || val[0] === "'")
+      ) {
+        val = val.slice(1, -1);
+      } else {
+        for (let i = 1; i < val.length; i += 1) {
+          if (val[i] === '#' && /\s/.test(val[i - 1])) {
+            val = val.slice(0, i).trimEnd();
+            break;
+          }
+        }
+      }
+      if (!(key in process.env)) {
+        process.env[key] = val;
+      }
+    }
+  } catch {
+    // Best-effort loader; ignore unreadable .env
+  }
+}
+
+loadDotEnv(path.join(PROJECT_ROOT, '.env'));
+
 const IS_DEV = process.env.STRATUM_DEV === '1';
 const PYTHON_EXE =
   process.env.STRATUM_PYTHON ||
@@ -103,10 +150,14 @@ let cachedDragIcon: NativeImage | null = null;
 let isQuitting = false;
 
 function getAppDataDir(): string {
-  if (process.env.STRATUM_APP_DATA_DIR) {
-    return path.resolve(process.env.STRATUM_APP_DATA_DIR);
+  const envDir = process.env.STRATUM_APP_DATA_DIR?.trim();
+  if (envDir) {
+    return path.resolve(envDir);
   }
-  const base = process.env.LOCALAPPDATA || app.getPath('userData');
+  const base =
+    process.platform === 'win32'
+      ? process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local')
+      : process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local', 'share');
   return path.resolve(path.join(base, 'stratum'));
 }
 
@@ -392,6 +443,7 @@ async function startBackend(): Promise<void> {
     cwd: PROJECT_ROOT,
     env: {
       ...process.env,
+      STRATUM_ALLOW_NO_AUTH: '0',
       STRATUM_TOKEN: backendToken,
       STRATUM_AGENT_TOKEN: agentToken,
       STRATUM_VAULT: vaultRoot,

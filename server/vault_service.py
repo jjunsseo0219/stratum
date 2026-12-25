@@ -1149,7 +1149,7 @@ class VaultService:
                 tmp.write_text(raw_json, encoding="utf-8", newline="\n")
                 os.replace(tmp, fp)
                 updated_count += 1
-                if explicit_env or (backup_dir.drive and Path(backup_dir.drive + "\\").exists()):
+                if explicit_env or os.name != "nt" or (backup_dir.drive and Path(backup_dir.drive + "\\").exists()):
                     backup_dir.mkdir(parents=True, exist_ok=True)
                     b_dest = (backup_dir / fp.name).resolve()
                     b_tmp = b_dest.with_suffix(b_dest.suffix + ".tmp_stratum")

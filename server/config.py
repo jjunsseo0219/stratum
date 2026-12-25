@@ -10,15 +10,60 @@ import time
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _load_dotenv(env_path: Path) -> None:
+    """Lightweight stdlib .env loader (existing OS env vars always win)."""
+    if os.environ.get("STRATUM_DISABLE_DOTENV", "").strip() == "1":
+        return
+    if not env_path.is_file():
+        return
+    try:
+        text = env_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if not key:
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        else:
+            for idx, ch in enumerate(val):
+                if ch == "#" and idx > 0 and val[idx - 1].isspace():
+                    val = val[:idx].rstrip()
+                    break
+        os.environ.setdefault(key, val)
+
+
+_load_dotenv(PROJECT_ROOT / ".env")
+
 DEFAULT_VAULT_ROOT = str(Path.home() / "stratum-vault")
 DEFAULT_LOG_DIR = str(Path.home() / ".stratum" / "rag")
 
 
 def get_app_data_dir() -> Path:
-    local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    return Path(
-        os.environ.get("STRATUM_APP_DATA_DIR", str(Path(local_app_data) / "stratum"))
-    ).resolve()
+    env_dir = os.environ.get("STRATUM_APP_DATA_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir).resolve()
+    if _is_windows():
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return (Path(base) / "stratum").resolve()
 
 
 VAULT_ROOT = Path(os.environ.get("STRATUM_VAULT", DEFAULT_VAULT_ROOT)).resolve()
