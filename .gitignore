@@ -6,6 +6,10 @@ venv/
 # Build outputs
 dist/
 dist-electron/
+build/
+out/
+release/
+coverage/
 *.tsbuildinfo
 
 # Python cache & tests
@@ -16,11 +20,16 @@ __pycache__/
 
 # Environment & secrets
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
 
 # Local Stratum runtime state & user data
 runtime.json
+window-state.json
 recovery/
 proposals/
 chat/
@@ -32,9 +41,13 @@ automation-config.json
 inbox-index.json
 plugin-state.json
 chat-config.json
+*.tmp_stratum
 *.db
 *.db-shm
 *.db-wal
+*.sqlite
+*.sqlite3
+*.jsonl
 
 # OS / Editor
 .DS_Store
