@@ -238,6 +238,26 @@ class TestSecurityRemediation(unittest.TestCase):
             headers={**self.ui_headers, "Sec-Fetch-Site": "cross-site"},
         )
         self.assertEqual(csrf_site.status_code, 403)
+        csrf_evil_origin = self.client.post(
+            "/api/proposals",
+            json={"path": "프로젝트/SafeNote.md", "content": "x"},
+            headers={**self.ui_headers, "Sec-Fetch-Site": "cross-site", "Origin": "https://evil.example"},
+        )
+        self.assertEqual(csrf_evil_origin.status_code, 403)
+        # Electron production origin (app://stratum) sends Sec-Fetch-Site: cross-site to 127.0.0.1
+        app_origin_ticket = self.client.post(
+            "/api/auth/ticket",
+            json={"scope": "raw"},
+            headers={**self.ui_headers, "Sec-Fetch-Site": "cross-site", "Origin": "app://stratum"},
+        )
+        self.assertEqual(app_origin_ticket.status_code, 200)
+        # Trusted origin alone without valid token must still be rejected
+        app_origin_no_tok = self.client.post(
+            "/api/auth/ticket",
+            json={"scope": "raw"},
+            headers={"Sec-Fetch-Site": "cross-site", "Origin": "app://stratum"},
+        )
+        self.assertEqual(app_origin_no_tok.status_code, 401)
 
         # SEC-010: scoped tickets
         t_raw = self.client.post("/api/auth/ticket", json={"scope": "raw"}, headers=self.ui_headers).json()["ticket"]

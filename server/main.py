@@ -8,6 +8,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -38,6 +39,22 @@ from .vault_service import VaultService, VaultWatcher
 logger = logging.getLogger("stratum.server")
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 _STATE_CHANGING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+_ALLOWED_ORIGIN_REGEX = r"^app://stratum$|^http://(localhost|127\.0\.0\.1):5173$"
+_ALLOWED_ORIGIN_RE = re.compile(_ALLOWED_ORIGIN_REGEX)
+_EXTRA_ORIGINS = [
+    o.strip()
+    for o in os.environ.get("STRATUM_ALLOWED_ORIGINS", "").split(",")
+    if o.strip()
+]
+
+
+def _is_trusted_origin(origin: str) -> bool:
+    orig = (origin or "").strip()
+    if not orig:
+        return False
+    if orig in _EXTRA_ORIGINS:
+        return True
+    return bool(_ALLOWED_ORIGIN_RE.match(orig))
 
 vault_service = VaultService()
 rag_bridge = RagBridge(vault_service)
@@ -76,7 +93,11 @@ def _check_auth(
     if request.method.upper() in _STATE_CHANGING_METHODS:
         sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
         if sec_fetch_site == "cross-site":
-            return JSONResponse({"error": "Cross-site request blocked"}, status_code=403)
+            # Electron production UI uses app://stratum -> http://127.0.0.1:<port>, which
+            # Chromium marks as Sec-Fetch-Site: cross-site while sending Origin: app://stratum.
+            origin = request.headers.get("origin") or ""
+            if not _is_trusted_origin(origin):
+                return JSONResponse({"error": "Cross-site request blocked"}, status_code=403)
 
     if not config.AUTH_TOKEN and config.ALLOW_INSECURE_NO_AUTH:
         request.state.auth_scope = "ui"
@@ -1472,17 +1493,11 @@ routes = [
     Route("/api/events", api_events),
 ]
 
-_extra_origins = [
-    o.strip()
-    for o in os.environ.get("STRATUM_ALLOWED_ORIGINS", "").split(",")
-    if o.strip()
-]
-
 middleware = [
     Middleware(
         CORSMiddleware,
-        allow_origins=_extra_origins,
-        allow_origin_regex=r"^app://stratum$|^http://(localhost|127\.0\.0\.1):5173$",
+        allow_origins=_EXTRA_ORIGINS,
+        allow_origin_regex=_ALLOWED_ORIGIN_REGEX,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "X-Stratum-Token", "Accept"],
     )
