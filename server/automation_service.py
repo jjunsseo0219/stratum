@@ -14,6 +14,7 @@ from typing import Any
 
 from . import config
 from .proposals import ConflictError
+from .vault_service import parse_frontmatter
 
 DEFAULT_AUTOMATION_CONFIG: dict[str, Any] = {
     "enabled": True,
@@ -22,14 +23,26 @@ DEFAULT_AUTOMATION_CONFIG: dict[str, Any] = {
     "auto_process_exam": True,
     "auto_process_office": True,
     "auto_approve_exams": False,
-    "office_default_category": "수행평가",
+    "auto_exam_use_cli": False,
+    "office_default_category": "converted",
     "office_render_pdf": True,
     "auto_approve_low_risk_proposals": True,
     "auto_approve_new_notes": True,
+    "max_auto_approve_new_note_lines": 200,
     "max_auto_approve_added_lines": 120,
     "max_auto_approve_removed_lines": 5,
+    "max_auto_approve_per_note_per_hour": 3,
     "protected_folders": [],
 }
+
+PROTECTED_FRONTMATTER_KEYS = (
+    "title",
+    "status",
+    "review_status",
+    "category",
+    "source_sha256",
+    "archived_at",
+)
 
 IGNORED_TEMP_EXTS = {
     ".tmp",
@@ -78,7 +91,8 @@ def _normalize_folders(val: Any) -> list[str]:
 def normalize_automation_config(raw: dict[str, Any] | None) -> dict[str, Any]:
     src = raw if isinstance(raw, dict) else {}
     cat = str(src.get("office_default_category") or DEFAULT_AUTOMATION_CONFIG["office_default_category"]).strip()
-    if cat not in config.STANDARD_CATEGORIES:
+    valid_cats = set(config.get_vault_categories()) | {str(DEFAULT_AUTOMATION_CONFIG["office_default_category"])}
+    if cat not in valid_cats:
         cat = str(DEFAULT_AUTOMATION_CONFIG["office_default_category"])
     return {
         "enabled": bool(src["enabled"]) if "enabled" in src else bool(DEFAULT_AUTOMATION_CONFIG["enabled"]),
@@ -109,6 +123,11 @@ def normalize_automation_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             if "auto_approve_exams" in src
             else bool(DEFAULT_AUTOMATION_CONFIG["auto_approve_exams"])
         ),
+        "auto_exam_use_cli": (
+            bool(src["auto_exam_use_cli"])
+            if "auto_exam_use_cli" in src
+            else bool(DEFAULT_AUTOMATION_CONFIG["auto_exam_use_cli"])
+        ),
         "office_default_category": cat,
         "office_render_pdf": (
             bool(src["office_render_pdf"])
@@ -125,6 +144,12 @@ def normalize_automation_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             if "auto_approve_new_notes" in src
             else bool(DEFAULT_AUTOMATION_CONFIG["auto_approve_new_notes"])
         ),
+        "max_auto_approve_new_note_lines": _clamp_int(
+            src.get("max_auto_approve_new_note_lines"),
+            int(DEFAULT_AUTOMATION_CONFIG["max_auto_approve_new_note_lines"]),
+            0,
+            2000,
+        ),
         "max_auto_approve_added_lines": _clamp_int(
             src.get("max_auto_approve_added_lines"),
             int(DEFAULT_AUTOMATION_CONFIG["max_auto_approve_added_lines"]),
@@ -136,6 +161,12 @@ def normalize_automation_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             int(DEFAULT_AUTOMATION_CONFIG["max_auto_approve_removed_lines"]),
             0,
             500,
+        ),
+        "max_auto_approve_per_note_per_hour": _clamp_int(
+            src.get("max_auto_approve_per_note_per_hour"),
+            int(DEFAULT_AUTOMATION_CONFIG["max_auto_approve_per_note_per_hour"]),
+            1,
+            50,
         ),
         "protected_folders": _normalize_folders(src.get("protected_folders")),
     }
@@ -193,7 +224,7 @@ def classify_proposal_risk(record: dict[str, Any], policy: dict[str, Any]) -> di
     high_reasons: list[str] = []
     if basename.startswith("_"):
         high_reasons.append("메타/허브 문서는 자동 승인 제외")
-    if config.is_sensitive_name(basename):
+    if config.is_sensitive_path(rel):
         high_reasons.append("민감 파일 차단")
     if not proposed_content.strip():
         high_reasons.append("빈 내용 덮어쓰기 차단")
@@ -201,6 +232,13 @@ def classify_proposal_risk(record: dict[str, Any], policy: dict[str, Any]) -> di
         high_reasons.append("대규모 변경(Diff 절단)")
     if not is_new_note and _FM_RE.match(base_content) and not _FM_RE.match(proposed_content):
         high_reasons.append("프론트매터 제거 감지")
+    if not is_new_note:
+        base_fm, _, base_has_fm = parse_frontmatter(base_content)
+        prop_fm, _, prop_has_fm = parse_frontmatter(proposed_content)
+        if base_has_fm or prop_has_fm:
+            changed_keys = [k for k in PROTECTED_FRONTMATTER_KEYS if base_fm.get(k) != prop_fm.get(k)]
+            if changed_keys:
+                high_reasons.append(f"핵심 프론트매터 속성 변경 감지: {', '.join(changed_keys)}")
     if not is_new_note and base_content and removed > 0:
         total_base_lines = max(1, len(base_content.splitlines()))
         if (removed / total_base_lines) > 0.30:
@@ -215,8 +253,13 @@ def classify_proposal_risk(record: dict[str, Any], policy: dict[str, Any]) -> di
     if _folder_matches(rel, cfg["protected_folders"]):
         medium_reasons.append("보호 폴더 대상")
     if is_new_note:
+        new_lines = max(added, len(proposed_content.splitlines()))
         if not cfg["auto_approve_new_notes"]:
             medium_reasons.append("신규 노트 자동 승인 비활성")
+        elif new_lines > cfg["max_auto_approve_new_note_lines"]:
+            medium_reasons.append(
+                f"신규 노트 자동 승인 줄 수 초과 ({new_lines} > {cfg['max_auto_approve_new_note_lines']})"
+            )
     else:
         if removed > cfg["max_auto_approve_removed_lines"] or added > cfg["max_auto_approve_added_lines"]:
             medium_reasons.append(f"변경량 임계값 초과 (+{added}/-{removed})")
@@ -405,13 +448,67 @@ class AutomationService:
 
         return ready
 
+    def _recent_auto_approve_usage(self, rel_path: str, window_sec: float = 3600.0) -> tuple[int, int, int]:
+        """Return (count, added_lines, removed_lines) auto-approved for rel_path within window_sec."""
+        target_low = rel_path.replace("\\", "/").lstrip("/").lower()
+        now_ts = time.time()
+        count = 0
+        total_added = 0
+        total_removed = 0
+        proposals_dir = config.PROPOSALS_DIR
+        if not proposals_dir.is_dir():
+            return 0, 0, 0
+        for fp in proposals_dir.glob("*.json"):
+            try:
+                rec = json.loads(fp.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if rec.get("status") != "accepted" or not rec.get("auto_approved"):
+                continue
+            rec_path = str(rec.get("path") or "").replace("\\", "/").lstrip("/").lower()
+            if rec_path != target_low:
+                continue
+            iso = str(rec.get("decided_at") or rec.get("updated_at") or "")
+            if not iso:
+                continue
+            try:
+                ts = datetime.fromisoformat(iso.replace("Z", "+00:00")).timestamp()
+            except Exception:
+                continue
+            if (now_ts - ts) <= window_sec:
+                count += 1
+                st = rec.get("stats") if isinstance(rec.get("stats"), dict) else {}
+                total_added += int(st.get("added") or 0)
+                total_removed += int(st.get("removed") or 0)
+        return count, total_added, total_removed
+
     def evaluate_proposal(self, proposal_id: str) -> dict[str, Any]:
         cfg = self.get_config()
         record = self.proposal_store.get_proposal(proposal_id)
         risk = classify_proposal_risk(record, cfg)
         risk_level = risk["risk_level"]
-        reasons: list[str] = risk["reasons"]
+        reasons: list[str] = list(risk["reasons"])
         auto_approvable = bool(risk["auto_approvable"])
+
+        if auto_approvable:
+            rel_check = str(record.get("path") or "")
+            stats = record.get("stats") if isinstance(record.get("stats"), dict) else {}
+            cur_added = int(stats.get("added") or 0)
+            cur_removed = int(stats.get("removed") or 0)
+            recent_cnt, recent_added, recent_removed = self._recent_auto_approve_usage(rel_check)
+            max_cnt = int(cfg["max_auto_approve_per_note_per_hour"])
+            max_added_budget = max(int(cfg["max_auto_approve_added_lines"]) * 2, int(cfg["max_auto_approve_added_lines"]))
+            max_removed_budget = int(cfg["max_auto_approve_removed_lines"])
+            if (
+                recent_cnt >= max_cnt
+                or (recent_removed + cur_removed) > max_removed_budget
+                or (recent_added + cur_added) > max_added_budget
+            ):
+                auto_approvable = False
+                risk_level = "medium"
+                reasons.append(
+                    f"시간당 자동 승인 누적 예산 초과 (최근 {recent_cnt}/{max_cnt}회, +{recent_added + cur_added}/-{recent_removed + cur_removed})"
+                )
 
         updated_rec = self.proposal_store.update_record(
             proposal_id,
@@ -538,7 +635,10 @@ class AutomationService:
                 item_id = str(item.get("id") or "")
                 fname = str(item.get("filename") or item_id)
                 try:
-                    res = self.exam_service.analyze_item(item_id)
+                    res = self.exam_service.analyze_item(
+                        item_id,
+                        allow_cli=bool(cfg.get("auto_exam_use_cli", False)),
+                    )
                     exams_analyzed += 1
                     updated = res["item"]
                     note_path = str(updated.get("output_note_path") or "")
@@ -597,7 +697,7 @@ class AutomationService:
         # 2) Office inbox auto-processing
         if cfg["auto_process_office"] and self._is_plugin_enabled("office-converter"):
             office_dir = config.INBOX_DIR.resolve() / "office"
-            allowed_office = tuple(self.office_service._mod.SUPPORTED_EXTENSIONS)
+            allowed_office = tuple(self.office_service.supported_extensions())
             stable_office = self._discover_stable_files(office_dir, allowed_office, settle_sec, force_immediate)
             for fp in stable_office:
                 try:

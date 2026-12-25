@@ -47,7 +47,13 @@ class ChatService:
         self.rag_bridge = rag_bridge
         self.plugin_loader = plugin_loader
         self.rag_adapter = RagContextAdapter(rag_bridge)
-        self._backend = _load_gemini_cli_backend()
+        self._backend: Any = None
+
+    def _get_backend(self, require_perm: str = "vault:read") -> Any:
+        self.plugin_loader.require_permission(CHAT_PLUGIN_ID, require_perm)
+        if self._backend is None:
+            self._backend = _load_gemini_cli_backend()
+        return self._backend
 
     def _session_file(self, session_id: str) -> Path:
         if not SESSION_ID_RE.match(session_id):
@@ -68,8 +74,20 @@ class ChatService:
             return False
 
     def health(self) -> dict[str, Any]:
-        info = dict(self._backend.health())
-        info["plugin_enabled"] = self._is_plugin_enabled()
+        if not self._is_plugin_enabled():
+            return {
+                "backend_id": CHAT_PLUGIN_ID,
+                "display_name": "Gemini CLI",
+                "available": False,
+                "mode": "disabled",
+                "detected_cli": None,
+                "command": "",
+                "extra_args": [],
+                "model": "",
+                "plugin_enabled": False,
+            }
+        info = dict(self._get_backend("vault:read").health())
+        info["plugin_enabled"] = True
         return info
 
     def get_config(self) -> dict[str, Any]:
@@ -86,12 +104,36 @@ class ChatService:
         extra_args: list[str] | None = None,
         model: str = "",
     ) -> dict[str, Any]:
+        # Validate against strict fixed allowlist even if plugin is currently disabled.
+        allowed_cmds = {"", "gemini", "agy"}
+        allowed_flags = {"--sandbox", "-s", "--output-format", "stream-json", "text"}
+        model_re = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,63}$")
+        allow_custom = os.environ.get("STRATUM_ALLOW_CUSTOM_CLI", "").strip() == "1"
+
+        cmd = str(cli_command or "").strip()
+        args = [str(a).strip() for a in (extra_args or []) if str(a).strip()]
+        mod = str(model or "").strip()
+
+        if "\x00" in cmd or "\r" in cmd or "\n" in cmd:
+            raise ValueError("Invalid characters in cli_command")
+        if not allow_custom and cmd.lower() not in allowed_cmds:
+            raise ValueError("허용되지 않은 CLI 명령입니다. 'gemini' 또는 'agy'(경로 제외)만 허용됩니다.")
+        if mod and not model_re.match(mod):
+            raise ValueError("허용되지 않은 model 이름입니다 (선행 하이픈 및 특수문자 불가).")
+        for arg in args:
+            if "\x00" in arg or "\r" in arg or "\n" in arg:
+                raise ValueError("Invalid characters in extra_args")
+            if "{prompt}" in arg:
+                raise ValueError("{prompt} 플레이스홀더는 보안상 허용되지 않습니다.")
+            if not allow_custom and arg not in allowed_flags:
+                raise ValueError(f"허용되지 않은 CLI 플래그입니다: {arg}")
+
         cfg_file = config.CHAT_CONFIG_FILE
         cfg_file.parent.mkdir(parents=True, exist_ok=True)
         payload = {
-            "cli_command": str(cli_command or "").strip(),
-            "extra_args": [str(a) for a in (extra_args or []) if str(a) != ""],
-            "model": str(model or "").strip(),
+            "cli_command": cmd,
+            "extra_args": args,
+            "model": mod,
         }
         tmp = cfg_file.with_suffix(cfg_file.suffix + ".tmp_stratum")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
@@ -140,8 +182,33 @@ class ChatService:
         return {"ok": True, "id": session_id}
 
     def abort(self, session_id: str) -> dict[str, Any]:
-        self._backend.abort(session_id)
+        if self._backend is not None:
+            self._backend.abort(session_id)
         return {"ok": True, "session_id": session_id}
+
+    async def run_sandboxed_oneshot(
+        self,
+        session_id: str,
+        prompt: str,
+        context_chunks: list[dict[str, Any]],
+        scope: ChatContextScope,
+    ) -> str:
+        """Public helper for internal plugins to run a sandboxed one-shot CLI query without private _backend access."""
+        backend = self._get_backend("vault:read")
+        health = backend.health()
+        if health.get("mode") != "cli":
+            return ""
+        parts: list[str] = []
+        async for ev in backend.stream_chat(
+            session_id=session_id,
+            prompt=prompt,
+            context_chunks=context_chunks,
+            scope=scope,
+            history_messages=[],
+        ):
+            if ev.type == "token" and ev.delta:
+                parts.append(ev.delta)
+        return "".join(parts).strip()
 
     async def stream_turn(
         self,
@@ -157,6 +224,8 @@ class ChatService:
         if not self._is_plugin_enabled():
             yield ("error", {"error": "chat-gemini-cli 플러그인이 비활성화되어 있습니다. 설정에서 활성화하세요."})
             return
+
+        backend = self._get_backend("vault:read")
 
         sid = (session_id or "").strip()
         if not sid:
@@ -175,14 +244,14 @@ class ChatService:
 
         scope = ChatContextScope.from_dict(scope_raw or {})
         chunks, citations = self.rag_adapter.retrieve_context(clean_prompt, scope)
-        health = self._backend.health()
+        health = backend.health()
         mode = str(health.get("mode") or "rag-fallback")
 
         yield (
             "meta",
             {
                 "session_id": sid,
-                "backend_id": self._backend.backend_id,
+                "backend_id": backend.backend_id,
                 "mode": mode,
                 "citation_count": len(citations),
                 "user_message": user_msg.to_dict(),
@@ -195,7 +264,7 @@ class ChatService:
         aborted = False
         error_msg = ""
         try:
-            async for ev in self._backend.stream_chat(
+            async for ev in backend.stream_chat(
                 session_id=sid,
                 prompt=clean_prompt,
                 context_chunks=chunks,

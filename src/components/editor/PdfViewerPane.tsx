@@ -1,14 +1,21 @@
-import { ExternalLink, RefreshCw, ZoomIn, ZoomOut } from 'lucide-react';
-import { useState } from 'react';
+import { AlertTriangle, ExternalLink, RefreshCw, ZoomIn, ZoomOut } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { getRawFileUrl } from '../../api/client';
-import { openExternal } from '../../api/desktop';
+import { openWithDefaultApp } from '../../api/desktop';
+import { useI18n } from '../../i18n';
 
 type PdfFitMode = 'FitH' | 'Fit' | 'zoom';
 
 export function PdfViewerPane({ path }: { path: string }) {
+  const { tx } = useI18n();
   const [nonce, setNonce] = useState(0);
   const [fitMode, setFitMode] = useState<PdfFitMode>('FitH');
   const [zoom, setZoom] = useState(100);
+  const [loadError, setLoadError] = useState(false);
+
+  useEffect(() => {
+    setLoadError(false);
+  }, [path, nonce]);
 
   const hash =
     fitMode === 'zoom'
@@ -69,21 +76,44 @@ export function PdfViewerPane({ path }: { path: string }) {
           </button>
           <button
             className="icon-btn"
-            title="외부 뷰어로 열기"
+            title="기본 앱으로 열기"
             onClick={() => {
-              void openExternal(rawUrl);
+              void openWithDefaultApp(path);
             }}
           >
             <ExternalLink size={13} />
           </button>
         </div>
       </div>
-      <iframe
-        key={`${nonce}-${fitMode}-${fitMode === 'zoom' ? zoom : 'auto'}`}
-        title={fileName}
-        src={iframeUrl}
-        style={{ flex: 1, width: '100%', height: '100%', border: 'none', background: '#262626', display: 'block' }}
-      />
+      {loadError ? (
+        <div className="empty-state">
+          <AlertTriangle size={24} style={{ color: 'rgb(var(--color-orange-rgb))' }} />
+          <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-normal)' }}>
+            {tx('PDF 파일을 불러올 수 없습니다', 'Unable to load PDF file')}
+          </div>
+          <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>
+            {tx('파일이 이동·삭제되었거나 손상되었을 수 있습니다.', 'The file may have been moved, deleted, or corrupted.')}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="ui-btn" onClick={() => setNonce((n) => n + 1)}>
+              <RefreshCw size={13} />
+              {tx('다시 시도', 'Retry')}
+            </button>
+            <button className="ui-btn primary" onClick={() => void openWithDefaultApp(path)}>
+              <ExternalLink size={13} />
+              {tx('기본 앱으로 열기', 'Open in Default App')}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <iframe
+          key={`${nonce}-${fitMode}-${fitMode === 'zoom' ? zoom : 'auto'}`}
+          title={fileName}
+          src={iframeUrl}
+          onError={() => setLoadError(true)}
+          style={{ flex: 1, width: '100%', height: '100%', border: 'none', background: '#262626', display: 'block' }}
+        />
+      )}
     </div>
   );
 }

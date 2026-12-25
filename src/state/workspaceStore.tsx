@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, subscribeServerEvents } from '../api/client';
+import { isDesktopApp, trashFile } from '../api/desktop';
 import type {
   EditorViewMode,
   GitStatusResponse,
@@ -103,6 +104,30 @@ export interface HoverPreviewState {
   y: number;
 }
 
+export type ReviewSection = 'proposals' | 'exams' | 'office';
+
+export interface InputDialogRequest {
+  kind: 'input';
+  title: string;
+  message?: string;
+  defaultValue?: string;
+  placeholder?: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+}
+
+export interface ConfirmDialogRequest {
+  kind: 'confirm';
+  title: string;
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  danger?: boolean;
+}
+
+export type DialogRequest = InputDialogRequest | ConfirmDialogRequest;
+
 export type ActiveModal = null | 'switcher' | 'palette' | 'lint' | 'recovery' | 'git' | 'settings' | 'proposals';
 
 interface WorkspaceContextValue {
@@ -164,6 +189,7 @@ interface WorkspaceContextValue {
 
   createNewNote: (folder?: string) => Promise<void>;
   renameVaultEntry: (oldPath: string, newPath: string) => Promise<void>;
+  deleteVaultEntry: (path: string) => Promise<boolean>;
   archiveVaultNote: (path: string, reason: string, mode: 'snapshot' | 'move') => Promise<void>;
   refreshTree: () => Promise<void>;
   refreshGitStatus: () => Promise<void>;
@@ -192,12 +218,22 @@ interface WorkspaceContextValue {
 
   modal: ActiveModal;
   setModal: (m: ActiveModal) => void;
+  proposalSection: ReviewSection;
+  setProposalSection: (s: ReviewSection) => void;
+  openReviewModal: (section?: ReviewSection) => void;
+  dialogState: DialogRequest | null;
+  resolveDialog: (result: string | boolean | null) => void;
+  requestInput: (opts: Omit<InputDialogRequest, 'kind'>) => Promise<string | null>;
+  requestConfirm: (opts: Omit<ConfirmDialogRequest, 'kind'>) => Promise<boolean>;
   timelineTarget: { path: string; event?: TimelineEvent } | null;
   setTimelineTarget: (t: { path: string; event?: TimelineEvent } | null) => void;
   hoverPreview: HoverPreviewState | null;
   setHoverPreview: (p: HoverPreviewState | null) => void;
+  scheduleCloseHoverPreview: (delayMs?: number) => void;
+  cancelCloseHoverPreview: () => void;
   toasts: ToastMsg[];
   notify: (text: string, kind?: 'info' | 'error') => void;
+  dismissToast: (id: string) => void;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
@@ -309,9 +345,67 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [graphVersion, setGraphVersion] = useState(0);
   const [searchSeedQuery, setSearchSeedQuery] = useState('');
   const [modal, setModal] = useState<ActiveModal>(null);
+  const [proposalSection, setProposalSection] = useState<ReviewSection>('proposals');
+  const [dialogState, setDialogState] = useState<DialogRequest | null>(null);
+  const dialogResolverRef = useRef<((val: string | boolean | null) => void) | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
   const [timelineTarget, setTimelineTarget] = useState<{ path: string; event?: TimelineEvent } | null>(null);
-  const [hoverPreview, setHoverPreview] = useState<HoverPreviewState | null>(null);
+  const [hoverPreview, setHoverPreviewState] = useState<HoverPreviewState | null>(null);
   const [toasts, setToasts] = useState<ToastMsg[]>([]);
+
+  const cancelCloseHoverPreview = useCallback(() => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+  }, []);
+
+  const setHoverPreview = useCallback((p: HoverPreviewState | null) => {
+    cancelCloseHoverPreview();
+    setHoverPreviewState(p);
+  }, [cancelCloseHoverPreview]);
+
+  const scheduleCloseHoverPreview = useCallback((delayMs = 220) => {
+    cancelCloseHoverPreview();
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      setHoverPreviewState(null);
+    }, delayMs);
+  }, [cancelCloseHoverPreview]);
+
+  const openReviewModal = useCallback((section: ReviewSection = 'proposals') => {
+    setProposalSection(section);
+    setModal('proposals');
+  }, []);
+
+  const resolveDialog = useCallback((result: string | boolean | null) => {
+    const fn = dialogResolverRef.current;
+    dialogResolverRef.current = null;
+    setDialogState(null);
+    if (fn) fn(result);
+  }, []);
+
+  const requestInput = useCallback((opts: Omit<InputDialogRequest, 'kind'>): Promise<string | null> => {
+    if (dialogResolverRef.current) {
+      dialogResolverRef.current(null);
+      dialogResolverRef.current = null;
+    }
+    return new Promise((resolve) => {
+      dialogResolverRef.current = (val) => resolve(typeof val === 'string' ? val : null);
+      setDialogState({ kind: 'input', ...opts });
+    });
+  }, []);
+
+  const requestConfirm = useCallback((opts: Omit<ConfirmDialogRequest, 'kind'>): Promise<boolean> => {
+    if (dialogResolverRef.current) {
+      dialogResolverRef.current(false);
+      dialogResolverRef.current = null;
+    }
+    return new Promise((resolve) => {
+      dialogResolverRef.current = (val) => resolve(val === true);
+      setDialogState({ kind: 'confirm', ...opts });
+    });
+  }, []);
   const [gitStatus, setGitStatus] = useState<GitStatusResponse | null>(null);
   const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
   const [pendingProposalsCount, setPendingProposalsCount] = useState(0);
@@ -332,15 +426,22 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [editorInsertRequest, setEditorInsertRequest] = useState<{ path: string; text: string; nonce: number } | null>(null);
   const [lastMarkdownPath, setLastMarkdownPath] = useState<string | null>(null);
 
+  const navHistoryRef = useRef<{ entries: string[]; idx: number }>({ entries: [], idx: -1 });
+  const isNavJumpRef = useRef(false);
+
   const saveTimers = useRef<Record<string, number>>({});
   const files = tree?.files ?? [];
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
 
   const notify = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
     const id = uid('toast');
     setToasts((prev) => [...prev.slice(-3), { id, text, kind }]);
     window.setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3200);
+    }, kind === 'error' ? 7500 : 3200);
   }, []);
 
   useEffect(() => {
@@ -370,7 +471,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const refreshHealth = useCallback(async () => {
     try {
-      const h = await api.health();
+      const h = await api.status();
       setSyncStatus(h.sync);
       if (typeof h.pending_proposals === 'number') {
         setPendingProposalsCount(h.pending_proposals);
@@ -858,14 +959,21 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   const createNewNote = useCallback(
     async (folder?: string) => {
-      const targetFolder = folder || '인사이트';
+      const curLeaf = findLeaf(rootPane, activePaneId) || firstLeaf(rootPane);
+      const curTab = curLeaf.tabs.find((t) => t.id === curLeaf.activeTabId);
+      const curNotePath = curTab?.kind === 'markdown' ? curTab.path || null : null;
+      const parentOfActive =
+        curNotePath && curNotePath.includes('/')
+          ? curNotePath.slice(0, curNotePath.lastIndexOf('/'))
+          : '';
+      const targetFolder = folder !== undefined ? folder.replace(/^\/+|\/+$/g, '') : parentOfActive;
       const stamp = new Date().toISOString().slice(0, 10);
-      const baseName = `[노트] 새 노트 ${stamp}`;
-      let rel = `${targetFolder}/${baseName}.md`;
+      const baseName = `새 노트 ${stamp}`;
+      let rel = targetFolder ? `${targetFolder}/${baseName}.md` : `${baseName}.md`;
       let i = 1;
       const existing = new Set(files.map((f) => f.path.toLowerCase()));
       while (existing.has(rel.toLowerCase())) {
-        rel = `${targetFolder}/${baseName} (${i}).md`;
+        rel = targetFolder ? `${targetFolder}/${baseName} (${i}).md` : `${baseName} (${i}).md`;
         i++;
       }
       try {
@@ -877,7 +985,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         notify(`노트 생성 실패: ${String(err)}`, 'error');
       }
     },
-    [files, notify, openFile, refreshTree]
+    [activePaneId, files, notify, openFile, refreshTree, rootPane]
   );
 
   const openWikilink = useCallback(
@@ -889,10 +997,26 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         openFile(match.path, opts);
         return;
       }
-      // Offer to create missing note in 인사이트/ or root
-      const shouldCreate = window.confirm(`"${cleaned}" 노트가 아직 없습니다. 새로 만들까요?`);
+      const shouldCreate = await requestConfirm({
+        title: '새 노트 만들기',
+        message: `"${cleaned}" 노트가 아직 없습니다.\n지금 새로 만들까요?`,
+        confirmLabel: '만들기',
+      });
       if (shouldCreate) {
-        const rel = cleaned.includes('/') ? (cleaned.endsWith('.md') ? cleaned : `${cleaned}.md`) : `인사이트/${cleaned}.md`;
+        const curLeaf = findLeaf(rootPane, activePaneId) || firstLeaf(rootPane);
+        const curTab = curLeaf.tabs.find((t) => t.id === curLeaf.activeTabId);
+        const curNotePath = curTab?.kind === 'markdown' ? curTab.path || null : null;
+        const parentOfActive =
+          curNotePath && curNotePath.includes('/')
+            ? curNotePath.slice(0, curNotePath.lastIndexOf('/'))
+            : '';
+        const rel = cleaned.includes('/')
+          ? cleaned.endsWith('.md')
+            ? cleaned
+            : `${cleaned}.md`
+          : parentOfActive
+            ? `${parentOfActive}/${cleaned}.md`
+            : `${cleaned}.md`;
         try {
           await api.createNote(rel);
           await refreshTree();
@@ -903,28 +1027,39 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         }
       }
     },
-    [files, notify, openFile, refreshTree]
+    [activePaneId, files, notify, openFile, refreshTree, requestConfirm, rootPane]
   );
 
-  const closeTab = useCallback((paneId: string, tabId: string) => {
-    setRootPane((prev) => {
-      const leaf = findLeaf(prev, paneId);
-      if (!leaf) return prev;
-      const idx = leaf.tabs.findIndex((t) => t.id === tabId);
-      if (idx === -1) return prev;
-      const nextTabs = leaf.tabs.filter((t) => t.id !== tabId);
-      if (nextTabs.length === 0) {
-        const collapsed = removeLeafNode(prev, paneId);
-        if (collapsed) {
-          setActivePaneId(firstLeaf(collapsed).id);
-          return collapsed;
+  const closeTab = useCallback(
+    (paneId: string, tabId: string) => {
+      const targetLeaf = findLeaf(rootPane, paneId);
+      const closingTab = targetLeaf?.tabs.find((t) => t.id === tabId);
+      if (closingTab?.kind === 'markdown' && closingTab.path) {
+        const p = closingTab.path;
+        if (saveTimers.current[p] || buffers[p]?.dirty) {
+          void forceSaveNote(p);
         }
-        return { ...leaf, tabs: [], activeTabId: null };
       }
-      const nextActive = leaf.activeTabId === tabId ? nextTabs[Math.min(idx, nextTabs.length - 1)].id : leaf.activeTabId;
-      return updateLeaf(prev, paneId, (l) => ({ ...l, tabs: nextTabs, activeTabId: nextActive }));
-    });
-  }, []);
+      setRootPane((prev) => {
+        const leaf = findLeaf(prev, paneId);
+        if (!leaf) return prev;
+        const idx = leaf.tabs.findIndex((t) => t.id === tabId);
+        if (idx === -1) return prev;
+        const nextTabs = leaf.tabs.filter((t) => t.id !== tabId);
+        if (nextTabs.length === 0) {
+          const collapsed = removeLeafNode(prev, paneId);
+          if (collapsed) {
+            setActivePaneId(firstLeaf(collapsed).id);
+            return collapsed;
+          }
+          return { ...leaf, tabs: [], activeTabId: null };
+        }
+        const nextActive = leaf.activeTabId === tabId ? nextTabs[Math.min(idx, nextTabs.length - 1)].id : leaf.activeTabId;
+        return updateLeaf(prev, paneId, (l) => ({ ...l, tabs: nextTabs, activeTabId: nextActive }));
+      });
+    },
+    [buffers, forceSaveNote, rootPane]
+  );
 
   const moveTab = useCallback((fromPaneId: string, tabId: string, toPaneId: string, toIndex?: number) => {
     setRootPane((prev) => {
@@ -1027,10 +1162,76 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setRootPane((prev) => updateSplitRatio(prev, splitId, ratio));
   }, []);
 
-  const navigateHistory = useCallback((dir: -1 | 1) => {
-    // Simple active-tab history switcher (extendable)
-    void dir;
-  }, []);
+  const navigateHistory = useCallback(
+    (dir: -1 | 1) => {
+      const hist = navHistoryRef.current;
+      const nextIdx = hist.idx + dir;
+      if (nextIdx < 0 || nextIdx >= hist.entries.length) return;
+      const targetPath = hist.entries[nextIdx];
+      hist.idx = nextIdx;
+      isNavJumpRef.current = true;
+      openFile(targetPath);
+    },
+    [openFile]
+  );
+
+  const deleteVaultEntry = useCallback(
+    async (path: string): Promise<boolean> => {
+      const fileName = path.split('/').pop() || path;
+      const confirmed = await requestConfirm({
+        title: '파일 삭제 (휴지통 이동)',
+        message: `"${fileName}" 파일을 휴지통으로 이동할까요?\n나중에 휴지통(또는 .trash 폴더)에서 복구할 수 있습니다.`,
+        confirmLabel: '삭제',
+        danger: true,
+      });
+      if (!confirmed) return false;
+      const timer = saveTimers.current[path];
+      if (timer) {
+        window.clearTimeout(timer);
+        delete saveTimers.current[path];
+      }
+      try {
+        if (isDesktopApp() && window.stratum?.trashFile) {
+          const res = await trashFile(path);
+          if (!res.ok) {
+            notify(`삭제 실패: ${res.error || '알 수 없는 오류'}`, 'error');
+            return false;
+          }
+        } else {
+          await api.deleteEntry(path);
+        }
+        const stripTabs = (node: PaneNode): PaneNode | null => {
+          if (node.type === 'leaf') {
+            const nextTabs = node.tabs.filter((t) => t.path !== path);
+            if (nextTabs.length === node.tabs.length) return node;
+            const nextActive = nextTabs.some((t) => t.id === node.activeTabId)
+              ? node.activeTabId
+              : (nextTabs[nextTabs.length - 1]?.id ?? null);
+            return { ...node, tabs: nextTabs, activeTabId: nextActive };
+          }
+          const left = stripTabs(node.children[0]);
+          const right = stripTabs(node.children[1]);
+          if (!left) return right;
+          if (!right) return left;
+          return { ...node, children: [left, right] };
+        };
+        setRootPane((prev) => stripTabs(prev) || createEmptyLeaf());
+        setBuffers((prev) => {
+          const next = { ...prev };
+          delete next[path];
+          return next;
+        });
+        await refreshTree();
+        setGraphVersion((v) => v + 1);
+        notify(`휴지통으로 이동: ${fileName}`);
+        return true;
+      } catch (err) {
+        notify(`삭제 실패: ${String(err)}`, 'error');
+        return false;
+      }
+    },
+    [notify, refreshTree, requestConfirm]
+  );
 
   const renameVaultEntry = useCallback(
     async (oldPath: string, newPath: string) => {
@@ -1090,8 +1291,31 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (activeNotePath) {
       setLastMarkdownPath(activeNotePath);
+      if (isNavJumpRef.current) {
+        isNavJumpRef.current = false;
+      } else {
+        const hist = navHistoryRef.current;
+        if (hist.entries[hist.idx] !== activeNotePath) {
+          const sliced = hist.entries.slice(0, hist.idx + 1);
+          sliced.push(activeNotePath);
+          if (sliced.length > 50) sliced.shift();
+          navHistoryRef.current = { entries: sliced, idx: sliced.length - 1 };
+        }
+      }
     }
   }, [activeNotePath]);
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      for (const [p, buf] of Object.entries(buffers)) {
+        if (saveTimers.current[p] || buf.dirty) {
+          void forceSaveNote(p);
+        }
+      }
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [buffers, forceSaveNote]);
 
   const hasOpenMarkdownPath = (node: PaneNode, target: string): boolean => {
     if (node.type === 'leaf') return node.tabs.some((t) => t.kind === 'markdown' && t.path === target);
@@ -1132,6 +1356,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       } else if (mod && key === 'p') {
         e.preventDefault();
         setModal((m) => (m === 'palette' ? null : 'palette'));
+      } else if (e.altKey && e.key === 'ArrowLeft') {
+        e.preventDefault();
+        navigateHistory(-1);
+      } else if (e.altKey && e.key === 'ArrowRight') {
+        e.preventDefault();
+        navigateHistory(1);
+      } else if (mod && e.altKey && key === 'l') {
+        e.preventDefault();
+        setLeftOpen((v) => !v);
+      } else if (mod && e.altKey && key === 'r') {
+        e.preventDefault();
+        setRightOpen((v) => !v);
       } else if (mod && e.shiftKey && key === 'f') {
         e.preventDefault();
         setLeftOpen(true);
@@ -1178,7 +1414,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeNotePath, activePane.id, activeTab, closeTab, createNewNote, cycleTab, forceSaveNote, notify, openGraph3D, setTabViewMode, splitPane]);
+  }, [activeNotePath, activePane.id, activeTab, closeTab, createNewNote, cycleTab, forceSaveNote, navigateHistory, notify, openGraph3D, setTabViewMode, splitPane]);
 
   const value: WorkspaceContextValue = {
     config,
@@ -1234,6 +1470,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     editorInsertRequest,
     createNewNote,
     renameVaultEntry,
+    deleteVaultEntry,
     archiveVaultNote,
     refreshTree,
     refreshGitStatus,
@@ -1259,12 +1496,22 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     setSearchSeedQuery,
     modal,
     setModal,
+    proposalSection,
+    setProposalSection,
+    openReviewModal,
+    dialogState,
+    resolveDialog,
+    requestInput,
+    requestConfirm,
     timelineTarget,
     setTimelineTarget,
     hoverPreview,
     setHoverPreview,
+    scheduleCloseHoverPreview,
+    cancelCloseHoverPreview,
     toasts,
     notify,
+    dismissToast,
   };
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

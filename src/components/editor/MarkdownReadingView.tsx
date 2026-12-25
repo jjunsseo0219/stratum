@@ -8,6 +8,7 @@ import { getRawFileUrl } from '../../api/client';
 import { openExternal } from '../../api/desktop';
 import { useWorkspace } from '../../state/workspaceStore';
 import { CALLOUT_META, replaceWikilinksForDisplay, resolveVaultFile } from '../../utils/markdown';
+import { isSafeImageSrc, safeUrlTransform, sanitizeMermaidSvg } from '../../utils/security';
 
 let mermaidInitialized = false;
 
@@ -32,7 +33,7 @@ function MermaidBlock({ code, theme }: { code: string; theme: 'dark' | 'light' }
         .render(`mm_${id}_${Math.floor(Math.random() * 10000)}`, code)
         .then((res) => {
           if (mountedRef.current) {
-            setSvg(res.svg);
+            setSvg(sanitizeMermaidSvg(res.svg));
             setErr('');
           }
         })
@@ -58,7 +59,7 @@ function MermaidBlock({ code, theme }: { code: string; theme: 'dark' | 'light' }
 }
 
 export function MarkdownReadingView({ body }: { body: string }) {
-  const { files, openWikilink, setHoverPreview, theme } = useWorkspace();
+  const { files, openWikilink, setHoverPreview, scheduleCloseHoverPreview, theme } = useWorkspace();
   const hoverTimer = useRef<number | null>(null);
 
   const processed = useMemo(() => replaceWikilinksForDisplay(body), [body]);
@@ -74,6 +75,7 @@ export function MarkdownReadingView({ body }: { body: string }) {
 
   const cancelPreview = () => {
     if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
+    scheduleCloseHoverPreview(220);
   };
 
   return (
@@ -81,7 +83,7 @@ export function MarkdownReadingView({ body }: { body: string }) {
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
-        urlTransform={(url) => url}
+        urlTransform={safeUrlTransform}
         components={{
           a({ href, children, ...rest }) {
             if (href?.startsWith('wikilink:')) {
@@ -100,14 +102,16 @@ export function MarkdownReadingView({ body }: { body: string }) {
                 </a>
               );
             }
+            const safeHref = href ? safeUrlTransform(href) : '';
             return (
               <a
-                href={href}
+                href={safeHref || undefined}
                 {...rest}
                 onClick={(e) => {
-                  if (href && /^https?:\/\//i.test(href)) {
-                    e.preventDefault();
-                    void openExternal(href);
+                  if (safeHref && safeHref.startsWith('#')) return;
+                  e.preventDefault();
+                  if (safeHref && /^https?:\/\//i.test(safeHref)) {
+                    void openExternal(safeHref);
                   }
                 }}
               >
@@ -116,15 +120,15 @@ export function MarkdownReadingView({ body }: { body: string }) {
             );
           },
           img({ src, alt }) {
-            if (!src) return null;
+            if (!src || !isSafeImageSrc(src)) return <span>[{alt || 'blocked image'}]</span>;
             let resolvedSrc = src;
             if (src.startsWith('wikiembed:')) {
               const target = decodeURIComponent(src.slice('wikiembed:'.length));
               const match = resolveVaultFile(target, files);
               resolvedSrc = match ? getRawFileUrl(match.path) : '';
-            } else if (!/^https?:|^data:/.test(src)) {
+            } else if (!/^https?:|^data:/i.test(src)) {
               const match = resolveVaultFile(src, files);
-              resolvedSrc = match ? getRawFileUrl(match.path) : src;
+              resolvedSrc = match ? getRawFileUrl(match.path) : '';
             }
             return resolvedSrc ? <img src={resolvedSrc} alt={alt || ''} loading="lazy" /> : <span>[{alt}]</span>;
           },

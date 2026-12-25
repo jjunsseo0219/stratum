@@ -323,7 +323,7 @@ class VaultService:
         }
 
     def _should_skip_dir(self, name: str, include_past: bool, hide_sub: bool) -> bool:
-        if name in config.SKIP_DIRS or name.startswith("."):
+        if name in config.SKIP_DIRS or name.startswith(".") or config.is_sensitive_path(name):
             return True
         if not include_past and name == "past":
             return True
@@ -340,14 +340,23 @@ class VaultService:
         for root, dirs, files in os.walk(config.VAULT_ROOT):
             dirs[:] = sorted(d for d in dirs if not self._should_skip_dir(d, include_past, hide_sub))
             for fname in sorted(files):
-                if config.is_sensitive_name(fname):
+                if fname.startswith("."):
                     continue
                 ext = Path(fname).suffix.lower()
                 if markdown_only and ext != ".md":
                     continue
                 if ext not in config.SUPPORTED_EXTENSIONS:
                     continue
-                out.append(Path(root) / fname)
+                candidate = Path(root) / fname
+                try:
+                    rel = config.to_rel_posix(candidate)
+                except (ValueError, OSError):
+                    continue
+                if any(part.startswith(".") or part in config.SKIP_DIRS for part in rel.split("/")):
+                    continue
+                if config.is_sensitive_path(rel):
+                    continue
+                out.append(candidate)
         return out
 
     def list_vault_tree(self, include_past: bool = False) -> dict[str, Any]:
@@ -365,10 +374,21 @@ class VaultService:
             except OSError:
                 return entries
             for child in children:
-                if child.is_dir():
+                try:
+                    is_dir = child.is_dir()
+                except OSError:
+                    continue
+                if is_dir:
                     if self._should_skip_dir(child.name, include_past, hide_sub):
                         continue
-                    rel = config.to_rel_posix(child)
+                    try:
+                        rel = config.to_rel_posix(child)
+                    except (ValueError, OSError):
+                        continue
+                    if any(part.startswith(".") or part in config.SKIP_DIRS for part in rel.split("/")):
+                        continue
+                    if config.is_sensitive_path(rel):
+                        continue
                     sub = build_dir(child)
                     entries.append({
                         "type": "folder",
@@ -378,14 +398,21 @@ class VaultService:
                         "count": sum(c.get("count", 1) if c["type"] == "folder" else 1 for c in sub),
                     })
                 else:
-                    if config.is_sensitive_name(child.name):
+                    if child.name.startswith("."):
                         continue
                     ext = child.suffix.lower()
                     kind = config.SUPPORTED_EXTENSIONS.get(ext)
                     if not kind:
                         continue
-                    rel = config.to_rel_posix(child)
-                    stat = child.stat()
+                    try:
+                        rel = config.to_rel_posix(child)
+                        stat = child.stat()
+                    except (ValueError, OSError):
+                        continue
+                    if any(part.startswith(".") or part in config.SKIP_DIRS for part in rel.split("/")):
+                        continue
+                    if config.is_sensitive_path(rel):
+                        continue
                     cat = config.infer_category(rel)
                     if kind == "markdown":
                         total_md += 1
@@ -528,11 +555,9 @@ class VaultService:
         return self._inbound_by_path
 
     def read_note(self, rel_path: str) -> dict[str, Any]:
-        abs_path = config.resolve_vault_path(rel_path, must_exist=True)
+        abs_path = config.resolve_vault_path(rel_path, must_exist=True, allowed_extensions={".md"})
         if not abs_path.is_file():
             raise ValueError(f"Not a file: {rel_path}")
-        if config.is_sensitive_name(abs_path.name):
-            raise PermissionError("Sensitive file access blocked")
         rel = config.to_rel_posix(abs_path)
         self.ensure_link_index()
 
@@ -663,8 +688,13 @@ class VaultService:
         return json.loads(fp.read_text(encoding="utf-8"))
 
     def restore_recovery_snapshot(self, rel_path: str, snapshot_id: str) -> dict[str, Any]:
+        target_abs = config.resolve_vault_path(rel_path, must_exist=False, allowed_extensions={".md"})
+        target_rel = config.to_rel_posix(target_abs)
         snap = self.read_recovery_snapshot(snapshot_id)
-        return self.save_note(rel_path, snap["content"], record_recovery=True, force_snapshot=True)
+        snap_rel = str(snap.get("path") or "").replace("\\", "/").lstrip("/")
+        if not snap_rel or snap_rel.lower() != target_rel.lower():
+            raise PermissionError("Snapshot path mismatch")
+        return self.save_note(target_rel, snap["content"], record_recovery=True, force_snapshot=True)
 
     # --- Unified Document Timeline (Git + past/ + Recovery + Proposals) & Inline Diff ---
     def _list_note_proposals(self, rel_posix: str) -> list[dict[str, Any]]:
@@ -688,7 +718,7 @@ class VaultService:
         return found
 
     def get_note_timeline(self, rel_path: str) -> dict[str, Any]:
-        abs_path = config.resolve_vault_path(rel_path, must_exist=True)
+        abs_path = config.resolve_vault_path(rel_path, must_exist=True, allowed_extensions={".md"})
         rel = config.to_rel_posix(abs_path)
         fname = abs_path.name
         events: list[dict[str, Any]] = []
@@ -836,7 +866,7 @@ class VaultService:
         return {"path": rel, "total": len(events), "events": events}
 
     def get_note_timeline_diff(self, rel_path: str, source: str, ref: str) -> dict[str, Any]:
-        abs_path = config.resolve_vault_path(rel_path, must_exist=True)
+        abs_path = config.resolve_vault_path(rel_path, must_exist=True, allowed_extensions={".md"})
         rel = config.to_rel_posix(abs_path)
         current_content = abs_path.read_text(encoding="utf-8", errors="replace")
         snapshot_content = ""
@@ -851,15 +881,19 @@ class VaultService:
                 hist_name = self._run_git(["log", "--follow", "--name-only", "--format=", "-1", ref, "--", rel])
                 alt_path = hist_name.stdout.strip().splitlines()[0].strip() if hist_name.stdout.strip() else ""
                 if alt_path:
+                    config.resolve_vault_path(alt_path, must_exist=False, allowed_extensions={".md"})
                     show = self._run_git(["show", f"{ref}:{alt_path}"])
             if show.returncode != 0:
                 raise FileNotFoundError(f"Git snapshot not found for {ref}:{rel}")
             snapshot_content = show.stdout
         elif source == "past":
-            p_abs = config.resolve_vault_path(ref, must_exist=True)
+            p_abs = config.resolve_vault_path(ref, must_exist=True, allowed_extensions={".md"})
             snapshot_content = p_abs.read_text(encoding="utf-8", errors="replace")
         elif source == "recovery":
             snap = self.read_recovery_snapshot(ref)
+            snap_rel = str(snap.get("path") or "").replace("\\", "/").lstrip("/")
+            if not snap_rel or snap_rel.lower() != rel.lower():
+                raise PermissionError("Snapshot path mismatch")
             snapshot_content = snap["content"]
         elif source == "proposal":
             if not re.match(r"^[a-z0-9][a-z0-9_-]{3,80}$", ref):
@@ -873,6 +907,9 @@ class VaultService:
             if not fp.is_file():
                 raise FileNotFoundError(f"Proposal not found: {ref}")
             rec = json.loads(fp.read_text(encoding="utf-8"))
+            rec_rel = str(rec.get("path") or "").replace("\\", "/").lstrip("/")
+            if config.is_sensitive_path(rec_rel) or rec_rel.lower() != rel.lower():
+                raise PermissionError("Proposal path mismatch or restricted")
             p_status = str(rec.get("status") or "")
             base_content = str(rec.get("base_content") or "")
             proposed_content = str(rec.get("proposed_content") or "")
@@ -1019,6 +1056,29 @@ class VaultService:
         abs_path.mkdir(parents=True, exist_ok=True)
         return {"ok": True, "path": config.to_rel_posix(abs_path)}
 
+    def delete_entry(self, rel_path: str) -> dict[str, Any]:
+        abs_path = config.resolve_vault_path(rel_path, must_exist=True)
+        if not abs_path.is_file():
+            raise ValueError("Only files can be deleted with this endpoint")
+        rel_posix = config.to_rel_posix(abs_path)
+        if abs_path.suffix.lower() == ".md":
+            try:
+                raw = abs_path.read_text(encoding="utf-8", errors="replace")
+                self.record_recovery_snapshot(rel_posix, raw, force=True)
+            except OSError:
+                pass
+        trash_dir = config.VAULT_ROOT / ".trash"
+        trash_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        dest = trash_dir / f"{stamp}_{abs_path.name}"
+        idx = 1
+        while dest.exists():
+            dest = trash_dir / f"{stamp}_{idx}_{abs_path.name}"
+            idx += 1
+        shutil.move(str(abs_path), str(dest))
+        self.invalidate_index()
+        return {"ok": True, "deleted_path": rel_posix, "trash_name": dest.name}
+
     def rename_entry(self, old_rel: str, new_rel: str, update_links: bool = True) -> dict[str, Any]:
         old_abs = config.resolve_vault_path(old_rel, must_exist=True)
         new_clean = new_rel.replace("\\", "/").strip()
@@ -1089,7 +1149,7 @@ class VaultService:
                 tmp.write_text(raw_json, encoding="utf-8", newline="\n")
                 os.replace(tmp, fp)
                 updated_count += 1
-                if explicit_env or (backup_dir.drive and Path(backup_dir.drive + "\\").exists()):
+                if explicit_env or os.name != "nt" or (backup_dir.drive and Path(backup_dir.drive + "\\").exists()):
                     backup_dir.mkdir(parents=True, exist_ok=True)
                     b_dest = (backup_dir / fp.name).resolve()
                     b_tmp = b_dest.with_suffix(b_dest.suffix + ".tmp_stratum")

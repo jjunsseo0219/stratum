@@ -83,7 +83,9 @@ class TestChatPhase1B(unittest.TestCase):
         config.PLUGIN_STATE_FILE = (self.app_data / "plugin-state.json").resolve()
         config.PLUGINS_DIR = (ROOT_DIR / "plugins").resolve()
         config.USE_REAL_RAG = False
+        config.ALLOW_INSECURE_NO_AUTH = True
         config.AUTH_TOKEN = ""
+        config.AGENT_TOKEN = ""
 
         srv_main.vault_service.invalidate_index()
         srv_main.graph_bridge.invalidate()
@@ -127,51 +129,57 @@ class TestChatPhase1B(unittest.TestCase):
         self.assertEqual(citations[1].section, "열린 탭")
 
     def test_chat_stream_rag_fallback_and_session_persistence(self) -> None:
-        # Force non-existent CLI command so test deterministically hits rag-fallback
-        cfg_res = self.client.post(
-            "/api/chat/config",
-            json={"cli_command": "nonexistent_stratum_cli_xyz", "extra_args": [], "model": ""},
-        )
-        self.assertEqual(cfg_res.status_code, 200)
-        self.assertEqual(cfg_res.json()["mode"], "rag-fallback")
+        # Force auto-detected CLI unavailable via env in isolated test so we deterministically hit rag-fallback
+        os.environ["STRATUM_ALLOW_CUSTOM_CLI"] = "1"
+        os.environ["STRATUM_CHAT_CLI_CMD"] = "nonexistent_stratum_cli_xyz"
+        try:
+            cfg_res = self.client.post(
+                "/api/chat/config",
+                json={"cli_command": "nonexistent_stratum_cli_xyz", "extra_args": [], "model": ""},
+            )
+            self.assertEqual(cfg_res.status_code, 200)
+            self.assertEqual(cfg_res.json()["mode"], "rag-fallback")
 
-        with self.client.stream(
-            "POST",
-            "/api/chat/stream",
-            json={
-                "prompt": "Stratum 설계 핵심이 뭐야?",
-                "scope": {"folders": ["프로젝트"], "top_k": 4},
-            },
-        ) as resp:
-            self.assertEqual(resp.status_code, 200)
-            body = resp.read().decode("utf-8")
+            with self.client.stream(
+                "POST",
+                "/api/chat/stream",
+                json={
+                    "prompt": "Stratum 설계 핵심이 뭐야?",
+                    "scope": {"folders": ["프로젝트"], "top_k": 4},
+                },
+            ) as resp:
+                self.assertEqual(resp.status_code, 200)
+                body = resp.read().decode("utf-8")
 
-        events = _parse_sse(body)
-        names = [n for n, _ in events]
-        self.assertIn("meta", names)
-        self.assertIn("citation", names)
-        self.assertIn("token", names)
-        self.assertIn("done", names)
+            events = _parse_sse(body)
+            names = [n for n, _ in events]
+            self.assertIn("meta", names)
+            self.assertIn("citation", names)
+            self.assertIn("token", names)
+            self.assertIn("done", names)
 
-        meta = next(d for n, d in events if n == "meta")
-        sid = meta["session_id"]
-        self.assertEqual(meta["mode"], "rag-fallback")
-        done = next(d for n, d in events if n == "done")
-        self.assertIn("[1]", done["message"]["content"])
+            meta = next(d for n, d in events if n == "meta")
+            sid = meta["session_id"]
+            self.assertEqual(meta["mode"], "rag-fallback")
+            done = next(d for n, d in events if n == "done")
+            self.assertIn("[1]", done["message"]["content"])
 
-        # Session list, read, and delete
-        sessions = self.client.get("/api/chat/sessions").json()["sessions"]
-        self.assertEqual(len(sessions), 1)
-        self.assertEqual(sessions[0]["id"], sid)
-        self.assertEqual(sessions[0]["message_count"], 2)
+            # Session list, read, and delete
+            sessions = self.client.get("/api/chat/sessions").json()["sessions"]
+            self.assertEqual(len(sessions), 1)
+            self.assertEqual(sessions[0]["id"], sid)
+            self.assertEqual(sessions[0]["message_count"], 2)
 
-        msgs = self.client.get(f"/api/chat/sessions/{sid}").json()["messages"]
-        self.assertEqual(len(msgs), 2)
-        self.assertEqual(msgs[0]["role"], "user")
-        self.assertEqual(msgs[1]["role"], "assistant")
+            msgs = self.client.get(f"/api/chat/sessions/{sid}").json()["messages"]
+            self.assertEqual(len(msgs), 2)
+            self.assertEqual(msgs[0]["role"], "user")
+            self.assertEqual(msgs[1]["role"], "assistant")
 
-        self.assertEqual(self.client.delete(f"/api/chat/sessions/{sid}").status_code, 200)
-        self.assertEqual(len(self.client.get("/api/chat/sessions").json()["sessions"]), 0)
+            self.assertEqual(self.client.delete(f"/api/chat/sessions/{sid}").status_code, 200)
+            self.assertEqual(len(self.client.get("/api/chat/sessions").json()["sessions"]), 0)
+        finally:
+            os.environ.pop("STRATUM_ALLOW_CUSTOM_CLI", None)
+            os.environ["STRATUM_CHAT_CLI_CMD"] = ""
 
     def test_chat_stream_live_mock_cli_subprocess(self) -> None:
         mock_script = self.app_data / "mock_cli.py"
@@ -182,30 +190,34 @@ class TestChatPhase1B(unittest.TestCase):
             "print(json.dumps({'type': 'message', 'role': 'assistant', 'delta': '[1]'}), flush=True)\n",
             encoding="utf-8",
         )
-        cfg_res = self.client.post(
-            "/api/chat/config",
-            json={"cli_command": sys.executable, "extra_args": [str(mock_script)], "model": ""},
-        )
-        self.assertEqual(cfg_res.status_code, 200)
-        self.assertEqual(cfg_res.json()["mode"], "cli")
+        os.environ["STRATUM_ALLOW_CUSTOM_CLI"] = "1"
+        try:
+            cfg_res = self.client.post(
+                "/api/chat/config",
+                json={"cli_command": sys.executable, "extra_args": [str(mock_script)], "model": ""},
+            )
+            self.assertEqual(cfg_res.status_code, 200)
+            self.assertEqual(cfg_res.json()["mode"], "cli")
 
-        with self.client.stream(
-            "POST",
-            "/api/chat/stream",
-            json={
-                "prompt": "Stratum",
-                "scope": {"explicit_paths": ["프로젝트/Stratum Design.md"], "top_k": 3},
-            },
-        ) as resp:
-            self.assertEqual(resp.status_code, 200)
-            body = resp.read().decode("utf-8")
+            with self.client.stream(
+                "POST",
+                "/api/chat/stream",
+                json={
+                    "prompt": "Stratum",
+                    "scope": {"explicit_paths": ["프로젝트/Stratum Design.md"], "top_k": 3},
+                },
+            ) as resp:
+                self.assertEqual(resp.status_code, 200)
+                body = resp.read().decode("utf-8")
 
-        events = _parse_sse(body)
-        meta = next(d for n, d in events if n == "meta")
-        self.assertEqual(meta["mode"], "cli")
-        done = next(d for n, d in events if n == "done")
-        self.assertEqual(done["message"]["content"], "모의 CLI 응답입니다 [1]")
-        self.assertEqual(done["message"]["citations"][0]["path"], "프로젝트/Stratum Design.md")
+            events = _parse_sse(body)
+            meta = next(d for n, d in events if n == "meta")
+            self.assertEqual(meta["mode"], "cli")
+            done = next(d for n, d in events if n == "done")
+            self.assertEqual(done["message"]["content"], "모의 CLI 응답입니다 [1]")
+            self.assertEqual(done["message"]["citations"][0]["path"], "프로젝트/Stratum Design.md")
+        finally:
+            os.environ.pop("STRATUM_ALLOW_CUSTOM_CLI", None)
 
 
 if __name__ == "__main__":

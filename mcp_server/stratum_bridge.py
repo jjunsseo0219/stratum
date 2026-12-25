@@ -16,17 +16,81 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-SENSITIVE_KEYWORDS = ("2fa", "비밀번호", "password", "secret", "credential", "백업_코드")
+SENSITIVE_KEYWORDS = (
+    "2fa",
+    "비밀번호",
+    "password",
+    "secret",
+    "credential",
+    "백업_코드",
+    "apikey",
+    "api_key",
+    "api-key",
+    "access_token",
+    "private_key",
+    "id_rsa",
+    "id_ed25519",
+    "keystore",
+)
+SENSITIVE_EXACT_OR_EXT = (".env", ".pem", ".key", ".p12", ".pfx")
 SKIP_DIRS = {".git", ".obsidian", ".raw", ".archive", ".sub", "node_modules", "__pycache__", "대화기록", "past"}
 PLUGIN_SUBDIRS = {"exam-analyzer": "exam", "office-converter": "office"}
+PLUGIN_ALLOWED_EXTS: dict[str, frozenset[str]] = {
+    "exam-analyzer": frozenset({".pdf", ".png", ".jpg", ".jpeg", ".webp"}),
+    "office-converter": frozenset({".hwpx", ".hwp", ".docx", ".pptx", ".xlsx", ".csv"}),
+}
+ALL_ALLOWED_INBOX_EXTS = frozenset().union(*PLUGIN_ALLOWED_EXTS.values())
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
+
+
+def _load_dotenv(env_path: Path) -> None:
+    """Lightweight stdlib .env loader (existing OS env vars always win)."""
+    if os.environ.get("STRATUM_DISABLE_DOTENV", "").strip() == "1":
+        return
+    if not env_path.is_file():
+        return
+    try:
+        text = env_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if not key:
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
+            val = val[1:-1]
+        else:
+            for idx, ch in enumerate(val):
+                if ch == "#" and idx > 0 and val[idx - 1].isspace():
+                    val = val[:idx].rstrip()
+                    break
+        os.environ.setdefault(key, val)
+
+
+_load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 
 def get_app_data_dir() -> Path:
     env_dir = os.environ.get("STRATUM_APP_DATA_DIR", "").strip()
     if env_dir:
         return Path(env_dir).resolve()
-    local_app_data = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".local" / "share")
-    return (Path(local_app_data) / "stratum").resolve()
+    if _is_windows():
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    else:
+        base = os.environ.get("XDG_DATA_HOME") or str(Path.home() / ".local" / "share")
+    return (Path(base) / "stratum").resolve()
 
 
 def get_vault_root() -> Path:
@@ -53,10 +117,9 @@ def _mirror_proposal_backup(fp: Path, raw_json: str) -> None:
     backup_dir = get_proposals_backup_dir()
     explicit_env = bool(os.environ.get("STRATUM_PROPOSALS_BACKUP_DIR", "").strip())
     try:
-        if not explicit_env and not backup_dir.drive:
-            return
-        if not explicit_env and not Path(backup_dir.drive + "\\").exists():
-            return
+        if _is_windows() and not explicit_env:
+            if not backup_dir.drive or not Path(backup_dir.drive + "\\").exists():
+                return
         backup_dir.mkdir(parents=True, exist_ok=True)
         dest = (backup_dir / fp.name).resolve()
         tmp = dest.with_suffix(dest.suffix + ".tmp_stratum")
@@ -69,7 +132,7 @@ def _mirror_proposal_backup(fp: Path, raw_json: str) -> None:
 HANDOFF_BOXES = ("from-gemini", "from-pickle", "done")
 HANDOFF_ASSIGNEES = ("에이전트 B", "에이전트 A", "사용자")
 HANDOFF_STATUSES = ("대기", "에이전트 B 진행 중", "에이전트 A 진행 중", "확인 필요", "완료")
-HANDOFF_AREAS = ("틈 포털", "로컬 위키", "학교·자치회", "일상·자동화", "기타")
+HANDOFF_AREAS = ("일반", "문서·위키", "프로젝트", "자동화", "기타")
 HANDOFF_PRIORITIES = ("높음", "보통", "낮음")
 
 
@@ -96,9 +159,22 @@ def _sha256_file(fp: Path) -> str:
     return digest.hexdigest()
 
 
+def _is_sensitive_path(rel_or_name: str) -> bool:
+    if not rel_or_name:
+        return False
+    for seg in rel_or_name.replace("\\", "/").split("/"):
+        low = seg.strip().lower()
+        if not low:
+            continue
+        if any(kw in low for kw in SENSITIVE_KEYWORDS):
+            return True
+        if low == ".env" or low.startswith(".env.") or any(low.endswith(ext) for ext in SENSITIVE_EXACT_OR_EXT):
+            return True
+    return False
+
+
 def _is_sensitive_name(filename: str) -> bool:
-    low = filename.lower()
-    return any(kw in low for kw in SENSITIVE_KEYWORDS)
+    return _is_sensitive_path(filename)
 
 
 def _plugin_subdir(plugin_id: str) -> str:
@@ -190,7 +266,7 @@ def _to_proposal_summary(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def normalize_vault_rel_path(path_str: str, vault_root: Path | None = None) -> str:
-    """Accept absolute path inside vault_root or vault-relative path; reject traversal."""
+    """Accept absolute path inside vault_root or vault-relative path; reject traversal, hidden, and sensitive paths."""
     root = (vault_root or get_vault_root()).resolve()
     raw = (path_str or "").strip()
     if not raw or "\x00" in raw:
@@ -199,17 +275,32 @@ def normalize_vault_rel_path(path_str: str, vault_root: Path | None = None) -> s
     if candidate.is_absolute():
         resolved = candidate.resolve()
         try:
-            return resolved.relative_to(root).as_posix()
+            rel_obj = resolved.relative_to(root)
         except ValueError as exc:
             raise ValueError(f"Path outside vault root rejected: {raw}") from exc
-    cleaned = raw.replace("\\", "/").lstrip("/")
-    if not cleaned:
+    else:
+        cleaned = raw.replace("\\", "/").lstrip("/")
+        if not cleaned:
+            raise ValueError("Invalid path")
+        for seg in cleaned.split("/"):
+            if not seg or seg in (".", ".."):
+                continue
+            if seg.startswith(".") or seg in SKIP_DIRS:
+                raise PermissionError("Hidden or restricted path rejected")
+        resolved = (root / cleaned).resolve()
+        try:
+            rel_obj = resolved.relative_to(root)
+        except ValueError as exc:
+            raise ValueError(f"Path traversal rejected: {raw}") from exc
+    if not rel_obj.parts:
         raise ValueError("Invalid path")
-    resolved = (root / cleaned).resolve()
-    try:
-        return resolved.relative_to(root).as_posix()
-    except ValueError as exc:
-        raise ValueError(f"Path traversal rejected: {raw}") from exc
+    for part in rel_obj.parts:
+        if part.startswith(".") or part in SKIP_DIRS:
+            raise PermissionError("Hidden or restricted path rejected")
+    rel_posix = rel_obj.as_posix()
+    if _is_sensitive_path(rel_posix):
+        raise PermissionError("Sensitive file access blocked")
+    return rel_posix
 
 
 def _read_runtime() -> dict[str, Any] | None:
@@ -485,21 +576,32 @@ def list_pending_reviews() -> dict[str, Any]:
 
 
 def inbox_submit(file_path: str, plugin_id: str = "exam-analyzer", copy_to_inbox: bool = True) -> dict[str, Any]:
+    _ = copy_to_inbox  # Only files already inside INBOX_DIR are accepted.
     raw_path = (file_path or "").strip()
     if not raw_path or "\x00" in raw_path:
         raise ValueError("Invalid file_path")
+    inbox_root = get_inbox_dir().resolve()
     src = Path(raw_path).expanduser().resolve()
-    if not src.exists():
-        raise FileNotFoundError(f"File not found: {src}")
-    if not src.is_file():
-        raise ValueError(f"Not a file: {src}")
-    if _is_sensitive_name(src.name):
+    try:
+        rel_obj = src.relative_to(inbox_root)
+    except ValueError as exc:
+        raise PermissionError("Only files inside INBOX_DIR may be submitted") from exc
+    if not rel_obj.parts or any(p.startswith(".") for p in rel_obj.parts):
+        raise PermissionError("Hidden or invalid inbox path rejected")
+    if _is_sensitive_path(rel_obj.as_posix()):
         raise PermissionError("Sensitive file submission blocked")
+    allowed_exts = PLUGIN_ALLOWED_EXTS.get((plugin_id or "").strip().lower(), ALL_ALLOWED_INBOX_EXTS)
+    if src.suffix.lower() not in allowed_exts:
+        raise ValueError(f"Unsupported file extension for {plugin_id}: {src.suffix}")
+    if not src.exists():
+        raise FileNotFoundError(f"File not found: {rel_obj.as_posix()}")
+    if not src.is_file():
+        raise ValueError(f"Not a file: {rel_obj.as_posix()}")
 
     ok, res = request_stratum(
         "POST",
         "/api/inbox/submit",
-        {"file_path": str(src), "plugin_id": plugin_id, "copy_to_inbox": copy_to_inbox},
+        {"file_path": str(src), "plugin_id": plugin_id, "copy_to_inbox": False},
     )
     if ok:
         return {"mode": "live", **res}
@@ -530,24 +632,7 @@ def inbox_submit(file_path: str, plugin_id: str = "exam-analyzer", copy_to_inbox
             }
 
     subdir = _plugin_subdir(plugin_id)
-    inbox_root = get_inbox_dir().resolve()
-    already_in_inbox = False
-    try:
-        src.relative_to(inbox_root)
-        already_in_inbox = True
-    except ValueError:
-        already_in_inbox = False
-
-    if copy_to_inbox and not already_in_inbox:
-        target_dir = inbox_root / subdir
-        target_dir.mkdir(parents=True, exist_ok=True)
-        dest = target_dir / src.name
-        if dest.exists():
-            dest = target_dir / f"{src.stem}_{sha256[:8]}{src.suffix}"
-        shutil.copy2(str(src), str(dest))
-        inbox_path = str(dest.resolve())
-    else:
-        inbox_path = str(src)
+    inbox_path = str(src)
 
     now = _now_iso()
     stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -557,7 +642,7 @@ def inbox_submit(file_path: str, plugin_id: str = "exam-analyzer", copy_to_inbox
         "plugin_id": (plugin_id or "exam-analyzer").strip() or "exam-analyzer",
         "subdir": subdir,
         "filename": Path(inbox_path).name,
-        "original_path": str(src),
+        "original_path": inbox_path,
         "inbox_path": inbox_path,
         "size": src.stat().st_size,
         "status": "queued",
@@ -584,6 +669,11 @@ def inbox_submit(file_path: str, plugin_id: str = "exam-analyzer", copy_to_inbox
 def _pick_valid(val: Any, allowed: tuple[str, ...], default: str) -> str:
     s = str(val or "").strip()
     return s if s in allowed else default
+
+
+def _normalize_area(val: Any, default: str = "문서·위키") -> str:
+    s = str(val or "").strip()
+    return s[:40] if s else default
 
 
 def _yaml_scalar(val: str) -> str:
@@ -649,7 +739,7 @@ def _parse_handoff_md(fp: Path, box: str) -> dict[str, Any]:
         "title": _g("작업", "title", fp.stem),
         "assignee": _pick_valid(_g("담당", "assignee", "에이전트 B"), HANDOFF_ASSIGNEES, "에이전트 B"),
         "status": _pick_valid(_g("상태", "status", "대기"), HANDOFF_STATUSES, "대기"),
-        "area": _pick_valid(_g("영역", "area", "로컬 위키"), HANDOFF_AREAS, "로컬 위키"),
+        "area": _normalize_area(_g("영역", "area", "문서·위키"), "문서·위키"),
         "priority": _pick_valid(_g("우선순위", "priority", "보통"), HANDOFF_PRIORITIES, "보통"),
         "summary": _g("요약", "summary", ""),
         "link": _g("관련 링크", "link", ""),
@@ -687,13 +777,14 @@ def handoff_create(
     title: str,
     assignee: str = "에이전트 B",
     status: str = "대기",
-    area: str = "로컬 위키",
+    area: str = "문서·위키",
     priority: str = "보통",
     summary: str = "",
     link: str = "",
     due_date: str = "",
     body: str = "",
     box: str = "from-gemini",
+    source: str = "gemini",
 ) -> dict[str, Any]:
     payload = {
         "title": title,
@@ -706,7 +797,7 @@ def handoff_create(
         "due_date": due_date,
         "body": body,
         "box": box,
-        "source": "gemini",
+        "source": (source or "gemini").strip() or "gemini",
     }
     ok, res = request_stratum("POST", "/api/handoff/cards", payload)
     if ok:
@@ -729,7 +820,7 @@ def handoff_create(
         "title": clean_title,
         "assignee": _pick_valid(assignee, HANDOFF_ASSIGNEES, "에이전트 B"),
         "status": norm_status,
-        "area": _pick_valid(area, HANDOFF_AREAS, "로컬 위키"),
+        "area": _normalize_area(area, "문서·위키"),
         "priority": _pick_valid(priority, HANDOFF_PRIORITIES, "보통"),
         "summary": (summary or "").strip(),
         "link": (link or "").strip(),
@@ -752,6 +843,7 @@ def handoff_update(
     assignee: str = "",
     priority: str = "",
     area: str = "",
+    title: str = "",
     summary: str = "",
     link: str = "",
     due_date: str = "",
@@ -767,6 +859,8 @@ def handoff_update(
         updates["priority"] = priority
     if area:
         updates["area"] = area
+    if title:
+        updates["title"] = title
     if summary:
         updates["summary"] = summary
     if link:
@@ -817,9 +911,10 @@ def handoff_update(
     dest = base / target_box / found_fp.name
     updated_card = {
         **existing,
+        "title": title.strip() if title else existing["title"],
         "assignee": _pick_valid(assignee or existing["assignee"], HANDOFF_ASSIGNEES, existing["assignee"]),
         "status": next_status,
-        "area": _pick_valid(area or existing["area"], HANDOFF_AREAS, existing["area"]),
+        "area": _normalize_area(area, existing["area"]),
         "priority": _pick_valid(priority or existing["priority"], HANDOFF_PRIORITIES, existing["priority"]),
         "summary": summary.strip() if summary else existing["summary"],
         "link": link.strip() if link else existing["link"],
@@ -970,8 +1065,9 @@ def vault_lint() -> dict[str, Any]:
     }
 
 
-def automation_status() -> dict[str, Any]:
-    ok, res = request_stratum("GET", "/api/automation/status", timeout=10.0)
+def automation_status(limit: int = 20) -> dict[str, Any]:
+    safe_limit = max(1, min(int(limit or 20), 200))
+    ok, res = request_stratum("GET", f"/api/automation/status?limit={safe_limit}", timeout=10.0)
     if ok:
         return {"ok": True, "mode": "live", **res}
     if not res.get("offline"):
@@ -992,7 +1088,7 @@ def automation_status() -> dict[str, Any]:
     if log_file.is_file():
         try:
             lines = [ln.strip() for ln in log_file.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
-            for raw in reversed(lines[-20:]):
+            for raw in reversed(lines[-safe_limit:]):
                 try:
                     ev = json.loads(raw)
                     if isinstance(ev, dict):
@@ -1011,8 +1107,8 @@ def automation_status() -> dict[str, Any]:
     }
 
 
-def automation_run_now() -> dict[str, Any]:
-    ok, res = request_stratum("POST", "/api/automation/run-now", {"force_immediate": True}, timeout=60.0)
+def automation_run_now(force_immediate: bool = True) -> dict[str, Any]:
+    ok, res = request_stratum("POST", "/api/automation/run-now", {"force_immediate": bool(force_immediate)}, timeout=60.0)
     if ok:
         return {"ok": True, "mode": "live", **res}
     if not res.get("offline"):
@@ -1451,21 +1547,31 @@ def generate_chronicle_report(
         raise PermissionError("Sensitive file path blocked")
 
     saved_path = ""
+    proposed = False
+    proposal_summary: dict[str, Any] | None = None
     if save_to_vault:
-        dest = (get_vault_root() / rel).resolve()
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_suffix(".md.tmp_stratum")
-        tmp.write_text(markdown, encoding="utf-8", newline="\n")
-        os.replace(tmp, dest)
-        saved_path = rel
+        # Governance: offline MCP fallback never overwrites vault directly; route through ProposalStore.
+        prop_res = propose_edit(
+            path=rel,
+            content=markdown,
+            reason=f"오프라인 Chronicle 회고 ({label})",
+            source="mcp",
+            require_review=False,
+        )
+        proposed = bool(prop_res.get("ok"))
+        proposal_summary = prop_res.get("proposal")
 
-    return {
+    out: dict[str, Any] = {
         "ok": True,
         "mode": "offline",
         "period_label": label,
         "suggested_path": rel,
         "saved_path": saved_path,
-        "saved": bool(saved_path),
+        "saved": False,
+        "proposed": proposed,
         "markdown": markdown,
         "summary": s,
     }
+    if proposal_summary is not None:
+        out["proposal"] = proposal_summary
+    return out

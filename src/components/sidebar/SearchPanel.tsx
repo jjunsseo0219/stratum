@@ -70,14 +70,18 @@ export function SearchPanel() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <div className="sidebar-header">
-        <span className="sidebar-title">{tx('검색 · Hybrid RRF', 'Search · Hybrid RRF')}</span>
+        <span className="sidebar-title">{tx('검색', 'Search')}</span>
         <button
           className={`chip ${mode === 'hybrid' ? 'active' : ''}`}
           onClick={() => setMode(mode === 'hybrid' ? 'text' : 'hybrid')}
-          title={tx('하이브리드 시맨틱 검색 / 일반 텍스트 검색 전환', 'Toggle hybrid semantic / plain text search')}
+          title={
+            config?.use_real_rag
+              ? tx('AI 의미 검색 / 일반 텍스트 검색 전환', 'Toggle semantic / plain text search')
+              : tx('현재 로컬 AI 검색이 연결되지 않아 텍스트 검색으로 동작합니다', 'Local AI search not connected; falls back to text search')
+          }
         >
           <Sparkles size={11} />
-          {mode === 'hybrid' ? 'AI RRF' : tx('텍스트', 'Text')}
+          {mode === 'hybrid' ? tx('AI 의미', 'Semantic') : tx('텍스트', 'Text')}
         </button>
       </div>
 
@@ -86,7 +90,7 @@ export function SearchPanel() {
           <input
             autoFocus
             className="ui-input"
-            placeholder={mode === 'hybrid' ? tx('의미/키워드 하이브리드 검색...', 'Semantic / keyword hybrid search...') : tx('텍스트·파일명 검색...', 'Search text or filename...')}
+            placeholder={mode === 'hybrid' ? tx('의미·키워드로 노트 검색...', 'Search by meaning or keyword...') : tx('제목·본문 키워드 검색...', 'Search title or text...')}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && void runSearch()}
@@ -112,7 +116,7 @@ export function SearchPanel() {
           {mode === 'hybrid' ? (
             <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, color: 'var(--text-muted)', cursor: 'pointer' }}>
               <input type="checkbox" checked={useGraph} onChange={(e) => setUseGraph(e.target.checked)} />
-              1~2 Hop Graph PPR
+              {tx('연결된 노트까지 확장 검색', 'Include linked notes')}
             </label>
           ) : (
             <span style={{ color: 'var(--text-faint)' }}>{tx('빠른 문자열 매칭', 'Fast text matching')}</span>
@@ -149,7 +153,7 @@ export function SearchPanel() {
                 <span className="chip">{hit.category}</span>
                 {hit.matched_section && <span className="chip">{hit.matched_section}</span>}
                 {hit.similarity > 0 && <span className="chip accent">{tx('유사', 'Sim')} {hit.similarity.toFixed(2)}</span>}
-                {hit.graph_boosted && <span className="chip ok">Graph+</span>}
+                {hit.graph_boosted && <span className="chip ok">{tx('연결 추천', 'Linked')}</span>}
               </div>
               <div className="insp-card-sub">{hit.matched_chunk || hit.summary}</div>
             </div>

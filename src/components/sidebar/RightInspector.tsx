@@ -86,8 +86,8 @@ function LocalMiniGraph({ path }: { path: string }) {
           {tx('노드', 'Nodes')} {data?.nodes.length ?? 0} · {tx('링크', 'Links')} {data?.edges.length ?? 0}
         </span>
         <div style={{ display: 'flex', gap: 4 }}>
-          <button className={`chip ${depth === 1 ? 'active' : ''}`} onClick={() => setDepth(1)}>1-Hop</button>
-          <button className={`chip ${depth === 2 ? 'active' : ''}`} onClick={() => setDepth(2)}>2-Hop</button>
+          <button className={`chip ${depth === 1 ? 'active' : ''}`} onClick={() => setDepth(1)}>{tx('직접 연결', '1-Step')}</button>
+          <button className={`chip ${depth === 2 ? 'active' : ''}`} onClick={() => setDepth(2)}>{tx('2단계 연결', '2-Step')}</button>
         </div>
       </div>
       <div style={{ background: 'var(--bg-abyss)', border: '1px solid var(--border-subtle)', borderRadius: 8, overflow: 'hidden' }}>
@@ -295,9 +295,9 @@ export function RightInspector() {
               <>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                   <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)' }}>
-                    위키링크 자동 추천
+                    {tx('위키링크 자동 추천', 'Suggested Wikilinks')}
                   </span>
-                  <span className="chip accent">무과금 로컬</span>
+                  <span className="chip accent">{tx('로컬 분석', 'Local')}</span>
                 </div>
                 {suggestions.length === 0 && (
                   <div className="insp-card-sub">추가 추천할 미연결 노트가 없습니다.</div>
@@ -326,7 +326,7 @@ export function RightInspector() {
                 ))}
 
                 <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)', marginTop: 8 }}>
-                  유사 노트 ({related.source || '로컬'})
+                  {tx('유사 노트', 'Related Notes')} ({related.source === 'embeddinggemma-2' ? tx('AI 의미 기반', 'Semantic') : related.source === 'tag-graph-jaccard' ? tx('태그·링크 기반', 'Tags & Links') : tx('로컬', 'Local')})
                 </div>
                 {related.items.map((item) => (
                   <div key={item.path} className="insp-card" onClick={() => openFile(item.path)}>

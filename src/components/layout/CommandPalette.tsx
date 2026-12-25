@@ -34,6 +34,7 @@ export function CommandPalette() {
     setReadableLineLength,
     forceSaveNote,
     isPluginEnabled,
+    openReviewModal,
     notify,
   } = useWorkspace();
 
@@ -46,6 +47,12 @@ export function CommandPalette() {
       setSel(0);
     }
   }, [modal]);
+
+  useEffect(() => {
+    if (modal === 'palette') {
+      document.querySelector('.modal-body .palette-item.selected')?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [modal, sel]);
 
   const commands = useMemo<Cmd[]>(() => {
     const list: Cmd[] = [
@@ -63,7 +70,7 @@ export function CommandPalette() {
       { id: 'switcher', label: tx('빠른 전환기 열기', 'Open Quick Switcher'), shortcut: 'Ctrl+O', run: () => setModal('switcher') },
       {
         id: 'search',
-        label: tx('하이브리드 시맨틱 검색 열기', 'Open Hybrid Semantic Search'),
+        label: tx('검색 열기 (의미/키워드)', 'Open Search'),
         shortcut: 'Ctrl+Shift+F',
         run: () => {
           setLeftOpen(true);
@@ -87,9 +94,14 @@ export function CommandPalette() {
         label: tx('편집기 모드: Source (원문)', 'Editor Mode: Source'),
         run: () => activeTab?.kind === 'markdown' && setTabViewMode(activePaneId, activeTab.id, 'source'),
       },
-      { id: 'proposals', label: tx('검수 센터 열기 (Diff 제안 · 시험지 검수 · 문서 변환)', 'Open Review Center (Diff Proposals · Exams · Office)'), shortcut: 'Ctrl+Shift+R', run: () => setModal('proposals') },
-      { id: 'office-converter', label: tx('문서 변환기 열기 (HWP/HWPX/PPTX/DOCX/XLSX → 마크다운)', 'Open Document Converter (HWP/HWPX/PPTX/DOCX/XLSX → Markdown)'), run: () => setModal('proposals') },
-      { id: 'lint', label: tx('볼트 Lint 점검 (깨진 링크·고아·스키마)', 'Run Vault Lint (broken links, orphans, schema)'), run: () => setModal('lint') },
+      { id: 'proposals', label: tx('검수 센터 열기 (AI 수정 제안)', 'Open Review Center (AI Edit Proposals)'), shortcut: 'Ctrl+Shift+R', run: () => openReviewModal('proposals') },
+      ...(isPluginEnabled('exam-analyzer')
+        ? [{ id: 'exam-analyzer', label: tx('시험지 검수 열기', 'Open Exam Analyzer'), run: () => openReviewModal('exams') }]
+        : []),
+      ...(isPluginEnabled('office-converter')
+        ? [{ id: 'office-converter', label: tx('문서 변환기 열기 (HWP/HWPX/PPTX/DOCX/XLSX → 마크다운)', 'Open Document Converter (HWP/HWPX/PPTX/DOCX/XLSX → Markdown)'), run: () => openReviewModal('office') }]
+        : []),
+      { id: 'lint', label: tx('문서 건강 점검 (깨진 링크·고아·속성)', 'Run Vault Health Check (broken links, orphans, properties)'), run: () => setModal('lint') },
       { id: 'recovery', label: tx('현재 노트 File Recovery 스냅샷 복원', 'Restore File Recovery Snapshot for Active Note'), run: () => setModal('recovery') },
       { id: 'git', label: tx('Git 상태 및 스냅샷 커밋', 'Git Status & Snapshot Commit'), run: () => setModal('git') },
       ...(isPluginEnabled('chat-gemini-cli')
@@ -143,7 +155,7 @@ export function CommandPalette() {
       { id: 'settings', label: tx('설정 열기', 'Open Settings'), shortcut: 'Ctrl+,', run: () => setModal('settings') },
     ];
     return list;
-  }, [activeNotePath, activePaneId, activeTab, createNewNote, forceSaveNote, isPluginEnabled, notify, openChronicle, openGraph3D, openKanban, readableLineLength, setLeftMode, setLeftOpen, setModal, setReadableLineLength, setRightMode, setRightOpen, setTabViewMode, setTheme, splitPane, theme, tx]);
+  }, [activeNotePath, activePaneId, activeTab, createNewNote, forceSaveNote, isPluginEnabled, notify, openChronicle, openGraph3D, openKanban, openReviewModal, readableLineLength, setLeftMode, setLeftOpen, setModal, setReadableLineLength, setRightMode, setRightOpen, setTabViewMode, setTheme, splitPane, theme, tx]);
 
   const ranked = useMemo(() => {
     const q = query.trim();
@@ -171,7 +183,7 @@ export function CommandPalette() {
           <input
             autoFocus
             className="ui-input"
-            placeholder="명령어 검색..."
+            placeholder={tx('명령어 검색...', 'Search commands...')}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);

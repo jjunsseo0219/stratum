@@ -16,7 +16,7 @@ from server import config
 
 ASSIGNEES = ("에이전트 B", "에이전트 A", "사용자")
 STATUSES = ("대기", "에이전트 B 진행 중", "에이전트 A 진행 중", "확인 필요", "완료")
-AREAS = ("틈 포털", "로컬 위키", "학교·자치회", "일상·자동화", "기타")
+AREAS = ("일반", "문서·위키", "프로젝트", "자동화", "기타")
 PRIORITIES = ("높음", "보통", "낮음")
 BOXES = ("from-gemini", "from-pickle", "done")
 
@@ -36,6 +36,11 @@ def _safe_slug(title: str, max_len: int = 40) -> str:
 def _pick_valid(val: Any, allowed: tuple[str, ...], default: str) -> str:
     s = str(val or "").strip()
     return s if s in allowed else default
+
+
+def _normalize_area(val: Any, default: str = "문서·위키") -> str:
+    s = str(val or "").strip()
+    return s[:40] if s else default
 
 
 def _choose_box(status: str, assignee: str, explicit_box: str = "", source: str = "gemini") -> str:
@@ -98,7 +103,7 @@ def parse_card_markdown(fp: Path, box: str) -> dict[str, Any]:
     title = _get("작업", "title", fp.stem)
     assignee = _pick_valid(_get("담당", "assignee", "에이전트 B"), ASSIGNEES, "에이전트 B")
     status = _pick_valid(_get("상태", "status", "대기"), STATUSES, "대기")
-    area = _pick_valid(_get("영역", "area", "로컬 위키"), AREAS, "로컬 위키")
+    area = _normalize_area(_get("영역", "area", "문서·위키"), "문서·위키")
     priority = _pick_valid(_get("우선순위", "priority", "보통"), PRIORITIES, "보통")
     summary = _get("요약", "summary", "")
     link = _get("관련 링크", "link", "")
@@ -203,7 +208,7 @@ class HandoffKanbanStore:
         title: str,
         assignee: str = "에이전트 B",
         status: str = "대기",
-        area: str = "로컬 위키",
+        area: str = "문서·위키",
         priority: str = "보통",
         summary: str = "",
         link: str = "",
@@ -218,7 +223,7 @@ class HandoffKanbanStore:
 
         norm_assignee = _pick_valid(assignee, ASSIGNEES, "에이전트 B")
         norm_status = _pick_valid(status, STATUSES, "대기")
-        norm_area = _pick_valid(area, AREAS, "로컬 위키")
+        norm_area = _normalize_area(area, "문서·위키")
         norm_priority = _pick_valid(priority, PRIORITIES, "보통")
         target_box = _choose_box(norm_status, norm_assignee, explicit_box=box, source=source)
 
@@ -255,7 +260,7 @@ class HandoffKanbanStore:
         next_title = str(updates.get("title") or updates.get("작업") or existing["title"]).strip() or existing["title"]
         next_assignee = _pick_valid(updates.get("assignee") or updates.get("담당") or existing["assignee"], ASSIGNEES, existing["assignee"])
         next_status = _pick_valid(updates.get("status") or updates.get("상태") or existing["status"], STATUSES, existing["status"])
-        next_area = _pick_valid(updates.get("area") or updates.get("영역") or existing["area"], AREAS, existing["area"])
+        next_area = _normalize_area(updates.get("area") or updates.get("영역") or existing["area"], existing["area"])
         next_priority = _pick_valid(updates.get("priority") or updates.get("우선순위") or existing["priority"], PRIORITIES, existing["priority"])
         next_summary = str(updates["summary"] if "summary" in updates else existing["summary"]).strip()
         next_link = str(updates["link"] if "link" in updates else existing["link"]).strip()

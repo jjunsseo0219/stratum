@@ -11,5 +11,15 @@ contextBridge.exposeInMainWorld('stratum', {
   startFileDrag: (relPath: string): void => {
     ipcRenderer.send('stratum:start-file-drag', relPath);
   },
+  pickInboxFile: (
+    pluginId: 'exam-analyzer' | 'office-converter'
+  ): Promise<{ ok: boolean; canceled?: boolean; inboxPath?: string; filename?: string; error?: string }> =>
+    ipcRenderer.invoke('stratum:pick-inbox-file', pluginId),
+  pickVaultFolder: (): Promise<{ ok: boolean; canceled?: boolean; vaultRoot?: string; error?: string }> =>
+    ipcRenderer.invoke('stratum:pick-vault-folder'),
+  openVaultFolder: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('stratum:open-vault-folder'),
+  trashFile: (relPath: string): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('stratum:trash-file', relPath),
   platform: process.platform,
 });

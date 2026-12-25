@@ -126,7 +126,9 @@ class TestChronicleService(unittest.TestCase):
         config.RECOVERY_DIR = (self.app_data / "recovery").resolve()
         config.PROPOSALS_DIR = (self.app_data / "proposals").resolve()
         config.USE_REAL_RAG = False
+        config.ALLOW_INSECURE_NO_AUTH = True
         config.AUTH_TOKEN = ""
+        config.AGENT_TOKEN = ""
 
         srv_main.vault_service.invalidate_index()
         srv_main.graph_bridge.invalidate()

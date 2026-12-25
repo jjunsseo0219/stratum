@@ -1,13 +1,22 @@
-import { useRef, useState } from 'react';
-import { RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { AlertTriangle, ExternalLink, RefreshCw, RotateCcw, ZoomIn, ZoomOut } from 'lucide-react';
 import { getRawFileUrl } from '../../api/client';
+import { openWithDefaultApp } from '../../api/desktop';
+import { useI18n } from '../../i18n';
 
 export function ImageViewerPane({ path }: { path: string }) {
+  const { tx } = useI18n();
   const [scale, setScale] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
+  const [nonce, setNonce] = useState(0);
+  const [loadError, setLoadError] = useState(false);
   const dragRef = useRef<{ startX: number; startY: number; ox: number; oy: number } | null>(null);
-  const url = getRawFileUrl(path);
+  const url = `${getRawFileUrl(path)}&r=${nonce}`;
   const fileName = path.split('/').pop() || path;
+
+  useEffect(() => {
+    setLoadError(false);
+  }, [path, nonce]);
 
   return (
     <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
@@ -37,44 +46,64 @@ export function ImageViewerPane({ path }: { path: string }) {
         </div>
       </div>
 
-      <div
-        className="image-stage"
-        onWheel={(e) => {
-          e.preventDefault();
-          setScale((s) => Math.max(0.2, Math.min(5, +(s + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2))));
-        }}
-        onPointerDown={(e) => {
-          dragRef.current = { startX: e.clientX, startY: e.clientY, ox: offset.x, oy: offset.y };
-        }}
-        onPointerMove={(e) => {
-          if (!dragRef.current) return;
-          setOffset({
-            x: dragRef.current.ox + (e.clientX - dragRef.current.startX),
-            y: dragRef.current.oy + (e.clientY - dragRef.current.startY),
-          });
-        }}
-        onPointerUp={() => {
-          dragRef.current = null;
-        }}
-        onPointerLeave={() => {
-          dragRef.current = null;
-        }}
-      >
-        <img
-          src={url}
-          alt={fileName}
-          draggable={false}
-          style={{
-            maxWidth: '92%',
-            maxHeight: '92%',
-            transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
-            transformOrigin: 'center center',
-            transition: dragRef.current ? 'none' : 'transform 0.08s ease-out',
-            borderRadius: 6,
-            boxShadow: '0 8px 28px rgba(0,0,0,0.4)',
+      {loadError ? (
+        <div className="empty-state">
+          <AlertTriangle size={24} style={{ color: 'rgb(var(--color-orange-rgb))' }} />
+          <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--text-normal)' }}>
+            {tx('이미지 파일을 불러올 수 없습니다', 'Unable to load image')}
+          </div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button className="ui-btn" onClick={() => setNonce((n) => n + 1)}>
+              <RefreshCw size={13} />
+              {tx('다시 시도', 'Retry')}
+            </button>
+            <button className="ui-btn primary" onClick={() => void openWithDefaultApp(path)}>
+              <ExternalLink size={13} />
+              {tx('기본 앱으로 열기', 'Open in Default App')}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div
+          className="image-stage"
+          onWheel={(e) => {
+            e.preventDefault();
+            setScale((s) => Math.max(0.2, Math.min(5, +(s + (e.deltaY < 0 ? 0.12 : -0.12)).toFixed(2))));
           }}
-        />
-      </div>
+          onPointerDown={(e) => {
+            dragRef.current = { startX: e.clientX, startY: e.clientY, ox: offset.x, oy: offset.y };
+          }}
+          onPointerMove={(e) => {
+            if (!dragRef.current) return;
+            setOffset({
+              x: dragRef.current.ox + (e.clientX - dragRef.current.startX),
+              y: dragRef.current.oy + (e.clientY - dragRef.current.startY),
+            });
+          }}
+          onPointerUp={() => {
+            dragRef.current = null;
+          }}
+          onPointerLeave={() => {
+            dragRef.current = null;
+          }}
+        >
+          <img
+            src={url}
+            alt={fileName}
+            draggable={false}
+            onError={() => setLoadError(true)}
+            style={{
+              maxWidth: '92%',
+              maxHeight: '92%',
+              transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+              transformOrigin: 'center center',
+              transition: dragRef.current ? 'none' : 'transform 0.08s ease-out',
+              borderRadius: 6,
+              boxShadow: '0 8px 28px rgba(0,0,0,0.4)',
+            }}
+          />
+        </div>
+      )}
     </div>
   );
 }

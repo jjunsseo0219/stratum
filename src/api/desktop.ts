@@ -45,6 +45,41 @@ export function startFileDrag(relPath: string): boolean {
   return true;
 }
 
+export async function pickInboxFile(
+  pluginId: 'exam-analyzer' | 'office-converter'
+): Promise<{ ok: boolean; canceled?: boolean; inboxPath?: string; filename?: string; error?: string }> {
+  if (!isDesktopApp() || !window.stratum?.pickInboxFile) {
+    return { ok: false, error: '데스크톱 앱에서만 파일 선택 다이얼로그를 지원합니다.' };
+  }
+  return window.stratum.pickInboxFile(pluginId);
+}
+
+export async function pickVaultFolder(): Promise<{
+  ok: boolean;
+  canceled?: boolean;
+  vaultRoot?: string;
+  error?: string;
+}> {
+  if (!isDesktopApp() || !window.stratum?.pickVaultFolder) {
+    return { ok: false, error: '데스크톱 앱에서만 볼트 폴더 선택을 지원합니다.' };
+  }
+  return window.stratum.pickVaultFolder();
+}
+
+export async function openVaultFolder(): Promise<DesktopActionResult> {
+  if (!isDesktopApp() || !window.stratum?.openVaultFolder) {
+    return { ok: false, error: '데스크톱 앱에서만 볼트 폴더 열기를 지원합니다.' };
+  }
+  return window.stratum.openVaultFolder();
+}
+
+export async function trashFile(relPath: string): Promise<DesktopActionResult> {
+  if (!isDesktopApp() || !window.stratum?.trashFile) {
+    return { ok: false, error: '데스크톱 앱에서만 휴지통 이동을 지원합니다.' };
+  }
+  return window.stratum.trashFile(relPath);
+}
+
 export function getPlatform(): string {
   if (isDesktopApp() && window.stratum?.platform) return window.stratum.platform;
   return 'web';

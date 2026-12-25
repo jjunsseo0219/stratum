@@ -11,16 +11,56 @@ import shutil
 import struct
 import subprocess
 import tempfile
-import xml.etree.ElementTree as ET
+import uuid
 import zipfile
 import zlib
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from defusedxml import ElementTree as ET
+
 from server import config
 
 SUPPORTED_EXTENSIONS = (".hwpx", ".hwp", ".docx", ".pptx", ".xlsx", ".csv")
+MAX_ZIP_ENTRY_BYTES = 20 * 1024 * 1024  # 20 MB per XML entry
+MAX_ZIP_TOTAL_BYTES = 50 * 1024 * 1024  # 50 MB total uncompressed per archive
+MAX_ZLIB_DECOMPRESSED_BYTES = 20 * 1024 * 1024  # 20 MB per HWP stream
+MAX_CSV_BYTES = 20 * 1024 * 1024  # 20 MB CSV cap
+
+
+def _safe_zip_read(z: zipfile.ZipFile, name: str, total_budget: list[int]) -> bytes:
+    """Read a zip member enforcing both per-entry and archive-wide uncompressed size limits."""
+    info = z.getinfo(name)
+    if info.file_size > MAX_ZIP_ENTRY_BYTES:
+        raise ValueError(f"ZIP entry exceeds safety limit ({MAX_ZIP_ENTRY_BYTES} bytes): {name}")
+    chunks: list[bytes] = []
+    entry_read = 0
+    with z.open(info, "r") as stream:
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            entry_read += len(chunk)
+            total_budget[0] += len(chunk)
+            if entry_read > MAX_ZIP_ENTRY_BYTES:
+                raise ValueError(f"ZIP entry decompressed size exceeds limit: {name}")
+            if total_budget[0] > MAX_ZIP_TOTAL_BYTES:
+                raise ValueError("ZIP total decompressed size exceeds safety limit")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _safe_zlib_decompress(raw: bytes, wbits: int) -> bytes:
+    """Decompress zlib stream with an explicit output length cap."""
+    decompressor = zlib.decompressobj(wbits)
+    out = decompressor.decompress(raw, MAX_ZLIB_DECOMPRESSED_BYTES + 1)
+    if len(out) > MAX_ZLIB_DECOMPRESSED_BYTES or decompressor.unconsumed_tail:
+        raise ValueError("HWP stream decompressed size exceeds safety limit")
+    out += decompressor.flush()
+    if len(out) > MAX_ZLIB_DECOMPRESSED_BYTES:
+        raise ValueError("HWP stream decompressed size exceeds safety limit")
+    return out
 
 
 def _local_tag(tag: str) -> str:
@@ -110,6 +150,7 @@ def _hwpx_collect_blocks(elem: ET.Element, out: list[str]) -> None:
 
 def extract_hwpx(fp: Path) -> tuple[str, str]:
     blocks: list[str] = []
+    budget = [0]
     with zipfile.ZipFile(str(fp), "r") as z:
         sections = [
             name for name in z.namelist()
@@ -117,7 +158,7 @@ def extract_hwpx(fp: Path) -> tuple[str, str]:
         ]
         sections.sort(key=lambda n: int(m.group()) if (m := re.search(r"\d+", n)) else 0)
         for sec in sections:
-            root = ET.fromstring(z.read(sec))
+            root = ET.fromstring(_safe_zip_read(z, sec, budget))
             _hwpx_collect_blocks(root, blocks)
     return "HWPX", "\n\n".join(blocks)
 
@@ -141,12 +182,16 @@ def extract_hwp(fp: Path) -> tuple[str, str]:
         for sec_name in streams:
             raw = ole.openstream(sec_name).read()
             try:
-                decompressed = zlib.decompress(raw, -15)
+                decompressed = _safe_zlib_decompress(raw, -15)
+            except ValueError:
+                raise
             except Exception:
                 try:
-                    decompressed = zlib.decompress(raw)
+                    decompressed = _safe_zlib_decompress(raw, zlib.MAX_WBITS)
+                except ValueError:
+                    raise
                 except Exception:
-                    decompressed = raw
+                    decompressed = raw[:MAX_ZLIB_DECOMPRESSED_BYTES]
             pos = 0
             while pos + 4 <= len(decompressed):
                 header = struct.unpack("<I", decompressed[pos : pos + 4])[0]
@@ -173,8 +218,9 @@ def extract_hwp(fp: Path) -> tuple[str, str]:
 
 def extract_docx(fp: Path) -> tuple[str, str]:
     blocks: list[str] = []
+    budget = [0]
     with zipfile.ZipFile(str(fp), "r") as z:
-        root = ET.fromstring(z.read("word/document.xml"))
+        root = ET.fromstring(_safe_zip_read(z, "word/document.xml", budget))
     body = next((el for el in root if _local_tag(el.tag) == "body"), root)
     for child in body:
         tag = _local_tag(child.tag)
@@ -217,6 +263,7 @@ def extract_docx(fp: Path) -> tuple[str, str]:
 
 def extract_pptx(fp: Path) -> tuple[str, str]:
     blocks: list[str] = []
+    budget = [0]
     with zipfile.ZipFile(str(fp), "r") as z:
         slides = [
             name for name in z.namelist()
@@ -224,7 +271,7 @@ def extract_pptx(fp: Path) -> tuple[str, str]:
         ]
         slides.sort(key=lambda n: int(m.group(1)) if (m := re.search(r"(\d+)\.xml$", n)) else 0)
         for idx, sname in enumerate(slides, start=1):
-            root = ET.fromstring(z.read(sname))
+            root = ET.fromstring(_safe_zip_read(z, sname, budget))
             slide_parts: list[str] = [f"## 슬라이드 {idx}"]
             for el in root.iter():
                 tag = _local_tag(el.tag)
@@ -268,11 +315,12 @@ def _col_ref_to_idx(cell_ref: str) -> int:
 
 def extract_xlsx(fp: Path, max_rows: int = 200) -> tuple[str, str]:
     blocks: list[str] = []
+    budget = [0]
     with zipfile.ZipFile(str(fp), "r") as z:
         names = set(z.namelist())
         shared: list[str] = []
         if "xl/sharedStrings.xml" in names:
-            sst = ET.fromstring(z.read("xl/sharedStrings.xml"))
+            sst = ET.fromstring(_safe_zip_read(z, "xl/sharedStrings.xml", budget))
             for si in sst:
                 if _local_tag(si.tag) != "si":
                     continue
@@ -281,7 +329,7 @@ def extract_xlsx(fp: Path, max_rows: int = 200) -> tuple[str, str]:
 
         rels_map: dict[str, str] = {}
         if "xl/_rels/workbook.xml.rels" in names:
-            rels_root = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+            rels_root = ET.fromstring(_safe_zip_read(z, "xl/_rels/workbook.xml.rels", budget))
             for rel in rels_root:
                 if _local_tag(rel.tag) != "Relationship":
                     continue
@@ -294,7 +342,7 @@ def extract_xlsx(fp: Path, max_rows: int = 200) -> tuple[str, str]:
 
         sheets: list[tuple[str, str]] = []
         if "xl/workbook.xml" in names:
-            wb = ET.fromstring(z.read("xl/workbook.xml"))
+            wb = ET.fromstring(_safe_zip_read(z, "xl/workbook.xml", budget))
             for el in wb.iter():
                 if _local_tag(el.tag) != "sheet":
                     continue
@@ -313,7 +361,7 @@ def extract_xlsx(fp: Path, max_rows: int = 200) -> tuple[str, str]:
             sheets = [(Path(n).stem, n) for n in ws_list]
 
         for sheet_name, sheet_path in sheets:
-            ws = ET.fromstring(z.read(sheet_path))
+            ws = ET.fromstring(_safe_zip_read(z, sheet_path, budget))
             rows: list[list[str]] = []
             truncated = False
             for el in ws.iter():
@@ -364,6 +412,8 @@ def extract_xlsx(fp: Path, max_rows: int = 200) -> tuple[str, str]:
 
 
 def extract_csv(fp: Path, max_rows: int = 200) -> tuple[str, str]:
+    if fp.stat().st_size > MAX_CSV_BYTES:
+        raise ValueError(f"CSV file exceeds safety limit ({MAX_CSV_BYTES} bytes)")
     text = ""
     raw_bytes = fp.read_bytes()
     for enc in ("utf-8-sig", "utf-8", "cp949"):
@@ -391,18 +441,35 @@ def extract_csv(fp: Path, max_rows: int = 200) -> tuple[str, str]:
 
 def extract_office_content(src_path: Path) -> tuple[str, str]:
     ext = src_path.suffix.lower()
-    if ext == ".hwpx":
-        return extract_hwpx(src_path)
-    if ext == ".hwp":
-        return extract_hwp(src_path)
-    if ext == ".docx":
-        return extract_docx(src_path)
-    if ext == ".pptx":
-        return extract_pptx(src_path)
-    if ext == ".xlsx":
-        return extract_xlsx(src_path)
-    if ext == ".csv":
-        return extract_csv(src_path)
+    try:
+        if ext == ".hwpx":
+            return extract_hwpx(src_path)
+        if ext == ".hwp":
+            return extract_hwp(src_path)
+        if ext == ".docx":
+            return extract_docx(src_path)
+        if ext == ".pptx":
+            return extract_pptx(src_path)
+        if ext == ".xlsx":
+            return extract_xlsx(src_path)
+        if ext == ".csv":
+            return extract_csv(src_path)
+    except ValueError:
+        raise
+    except zipfile.BadZipFile as exc:
+        raise ValueError(
+            "손상되었거나 암호가 걸린 문서 파일입니다. 원본 앱에서 암호를 해제하거나 다시 저장한 뒤 시도해 주세요."
+        ) from exc
+    except ET.ParseError as exc:
+        raise ValueError(
+            "문서 내부 XML 구조가 손상되어 읽을 수 없습니다. 원본 앱에서 다른 이름으로 저장한 뒤 다시 시도해 주세요."
+        ) from exc
+    except ImportError as exc:
+        raise ValueError(
+            "구형 HWP(.hwp) 변환 모듈(olefile)이 설치되어 있지 않습니다. HWPX 형식으로 저장하거나 olefile을 설치해 주세요."
+        ) from exc
+    except OSError as exc:
+        raise ValueError("문서 파일을 읽을 수 없습니다. 파일이 다른 앱에서 잠겨 있지 않은지 확인해 주세요.") from exc
     raise ValueError(f"지원하지 않는 파일 형식입니다: {ext}")
 
 
@@ -428,10 +495,31 @@ def try_render_pdf_cache(src_path: Path, dest_pdf: Path) -> bool:
         return False
     try:
         with tempfile.TemporaryDirectory() as out_dir:
+            profile_dir = Path(out_dir) / "lo_profile"
+            profile_dir.mkdir(parents=True, exist_ok=True)
+            env = {
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("STRATUM_TOKEN", "STRATUM_AGENT_TOKEN")
+            }
             proc = subprocess.run(
-                [soffice, "--headless", "--convert-to", "pdf", "--outdir", out_dir, str(src_path)],
+                [
+                    soffice,
+                    f"-env:UserInstallation={profile_dir.as_uri()}",
+                    "--headless",
+                    "--norestore",
+                    "--nologo",
+                    "--nodefault",
+                    "--nofirststartwizard",
+                    "--convert-to",
+                    "pdf",
+                    "--outdir",
+                    out_dir,
+                    str(src_path),
+                ],
                 capture_output=True,
                 timeout=45,
+                env=env,
             )
             if proc.returncode != 0:
                 return False
@@ -464,10 +552,23 @@ class OfficeConverterWorker:
         src_path: Path,
         sha256: str,
         vault_service: Any,
-        category: str = "수행평가",
+        category: str = "",
         render_pdf: bool = True,
     ) -> dict[str, Any]:
-        target_cat = category if category in config.STANDARD_CATEGORIES else "수행평가"
+        raw_cat = (category or "").strip().strip("/\\")
+        if (
+            raw_cat
+            and "/" not in raw_cat
+            and "\\" not in raw_cat
+            and raw_cat not in (".", "..")
+            and not raw_cat.startswith(".")
+            and raw_cat not in config.SKIP_DIRS
+            and not config.is_sensitive_path(raw_cat)
+        ):
+            target_cat = raw_cat
+        else:
+            cats = config.get_vault_categories()
+            target_cat = cats[0] if cats else "converted"
         clean_stem = _sanitize_title(src_path.stem)
         source_format, body_md = extract_office_content(src_path)
 
@@ -477,6 +578,8 @@ class OfficeConverterWorker:
             dest_pdf = config.VAULT_ROOT / target_cat / f"{clean_stem}.pdf"
             if dest_pdf.exists():
                 dest_pdf = config.VAULT_ROOT / target_cat / f"{clean_stem}_{sha256[:6]}.pdf"
+            while dest_pdf.exists():
+                dest_pdf = config.VAULT_ROOT / target_cat / f"{clean_stem}_{sha256[:6]}_{uuid.uuid4().hex[:4]}.pdf"
             if try_render_pdf_cache(src_path, dest_pdf):
                 pdf_cache_rel = config.to_rel_posix(dest_pdf)
                 libreoffice_used = True
@@ -484,6 +587,8 @@ class OfficeConverterWorker:
         note_rel = f"{target_cat}/{clean_stem}.md"
         if (config.VAULT_ROOT / note_rel).exists():
             note_rel = f"{target_cat}/{clean_stem}_{sha256[:6]}.md"
+        while (config.VAULT_ROOT / note_rel).exists():
+            note_rel = f"{target_cat}/{clean_stem}_{sha256[:6]}_{uuid.uuid4().hex[:4]}.md"
 
         now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         pdf_line = f"\n> 레이아웃 확인용 PDF 캐시: ![[{Path(pdf_cache_rel).name}]]" if pdf_cache_rel else ""
@@ -493,7 +598,7 @@ class OfficeConverterWorker:
             f"category: {target_cat}\n"
             f"tags: [\"{target_cat}\", \"문서변환\", \"{source_format.lower()}\"]\n"
             f"updated: {now_str}\n"
-            f"source_file: {json.dumps(str(src_path), ensure_ascii=False)}\n"
+            f"source_file: {json.dumps(src_path.name, ensure_ascii=False)}\n"
             f"source_format: \"{source_format}\"\n"
             f"source_sha256: \"{sha256}\"\n"
             f"pdf_cache: {json.dumps(pdf_cache_rel, ensure_ascii=False)}\n"

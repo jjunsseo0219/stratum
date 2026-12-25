@@ -12,6 +12,7 @@ from .plugin_loader import PluginLoader
 from .vault_service import VaultService
 
 OFFICE_PLUGIN_ID = "office-converter"
+SUPPORTED_EXTENSIONS = (".hwpx", ".hwp", ".docx", ".pptx", ".xlsx", ".csv")
 
 
 def _load_office_module() -> Any:
@@ -36,8 +37,11 @@ class OfficeService:
         self.vault_service = vault_service
         self.inbox_service = inbox_service
         self.plugin_loader = plugin_loader
-        self._mod = _load_office_module()
-        self._worker = self._mod.OfficeConverterWorker()
+        self._mod: Any = None
+        self._worker: Any = None
+
+    def supported_extensions(self) -> tuple[str, ...]:
+        return SUPPORTED_EXTENSIONS
 
     def _is_enabled(self) -> bool:
         try:
@@ -46,36 +50,51 @@ class OfficeService:
         except FileNotFoundError:
             return False
 
-    def _ensure_enabled(self) -> None:
-        if not self._is_enabled():
-            raise ValueError("office-converter 플러그인이 비활성화되어 있습니다. 설정에서 활성화하세요.")
+    def _ensure_enabled(self, permission: str = "inbox:process") -> None:
+        self.plugin_loader.require_permission(OFFICE_PLUGIN_ID, permission)
+
+    def _get_worker(self) -> Any:
+        self._ensure_enabled("inbox:process")
+        if self._mod is None:
+            self._mod = _load_office_module()
+            self._worker = self._mod.OfficeConverterWorker()
+        return self._worker
 
     def health(self) -> dict[str, Any]:
-        info = dict(self._worker.health())
-        info["plugin_enabled"] = self._is_enabled()
+        if not self._is_enabled():
+            return {
+                "supported_extensions": list(SUPPORTED_EXTENSIONS),
+                "libreoffice_available": False,
+                "libreoffice_path": None,
+                "plugin_enabled": False,
+                "inbox_dir": str(config.INBOX_DIR / "office"),
+            }
+        info = dict(self._get_worker().health())
+        info["plugin_enabled"] = True
         info["inbox_dir"] = str(config.INBOX_DIR / "office")
         return info
 
     def scan_inbox(self) -> dict[str, Any]:
-        self._ensure_enabled()
+        self._ensure_enabled("inbox:process")
         return self.inbox_service.scan_plugin_folder(
             OFFICE_PLUGIN_ID,
-            allowed_exts=tuple(self._mod.SUPPORTED_EXTENSIONS),
+            allowed_exts=SUPPORTED_EXTENSIONS,
         )
 
     def convert_item(
         self,
         item_id: str,
-        category: str = "수행평가",
+        category: str = "",
         render_pdf: bool = True,
     ) -> dict[str, Any]:
-        self._ensure_enabled()
+        self._ensure_enabled("vault:write")
+        worker = self._get_worker()
         item = self.inbox_service.get_item(item_id)
         src_path = Path(str(item.get("inbox_path") or item.get("original_path") or ""))
         if not src_path.is_file():
             raise FileNotFoundError(f"원본 문서를 찾을 수 없습니다: {src_path}")
 
-        res = self._worker.convert_to_vault(
+        res = worker.convert_to_vault(
             src_path=src_path,
             sha256=str(item.get("sha256") or ""),
             vault_service=self.vault_service,
@@ -98,10 +117,10 @@ class OfficeService:
     def submit_and_convert(
         self,
         file_path: str,
-        category: str = "수행평가",
+        category: str = "",
         render_pdf: bool = True,
     ) -> dict[str, Any]:
-        self._ensure_enabled()
+        self._ensure_enabled("inbox:process")
         sub = self.inbox_service.submit_file(file_path, plugin_id=OFFICE_PLUGIN_ID, copy_to_inbox=True)
         item = sub["item"]
         if sub["duplicate"] and item.get("status") == "converted":

@@ -10,6 +10,7 @@ import { api } from '../../api/client';
 import { openExternal } from '../../api/desktop';
 import { useI18n } from '../../i18n';
 import { useWorkspace } from '../../state/workspaceStore';
+import { isSafeHandoffLink } from '../../utils/security';
 import type {
   HandoffArea,
   HandoffAssignee,
@@ -19,8 +20,8 @@ import type {
 } from '../../types/vault';
 
 const STATUSES: HandoffStatus[] = ['대기', '에이전트 B 진행 중', '에이전트 A 진행 중', '확인 필요', '완료'];
-const ASSIGNEES: HandoffAssignee[] = ['에이전트 B', '에이전트 A', '사용자'];
-const AREAS: HandoffArea[] = ['틈 포털', '로컬 위키', '학교·자치회', '일상·자동화', '기타'];
+const DEFAULT_ASSIGNEES: HandoffAssignee[] = ['에이전트 B', '에이전트 A', '사용자'];
+const DEFAULT_AREAS: HandoffArea[] = ['일반', '문서·위키', '프로젝트', '자동화', '기타'];
 const PRIORITIES: HandoffPriority[] = ['높음', '보통', '낮음'];
 
 const PRIO_CLASS: Record<HandoffPriority, string> = {
@@ -46,7 +47,7 @@ const EMPTY_DRAFT: CardDraft = {
   title: '',
   assignee: '에이전트 B',
   status: '대기',
-  area: '로컬 위키',
+  area: '문서·위키',
   priority: '보통',
   summary: '',
   link: '',
@@ -56,8 +57,10 @@ const EMPTY_DRAFT: CardDraft = {
 
 export function HandoffKanbanPane() {
   const { tx } = useI18n();
-  const { handoffVersion, refreshReviewHandoffsCount, openWikilink, notify } = useWorkspace();
+  const { handoffVersion, refreshReviewHandoffsCount, openWikilink, requestConfirm, notify } = useWorkspace();
   const [cards, setCards] = useState<HandoffCard[]>([]);
+  const [schemaAreas, setSchemaAreas] = useState<string[]>(DEFAULT_AREAS);
+  const [schemaAssignees, setSchemaAssignees] = useState<string[]>(DEFAULT_ASSIGNEES);
   const [handoffDir, setHandoffDir] = useState('');
   const [loading, setLoading] = useState(false);
   const [assigneeFilter, setAssigneeFilter] = useState('');
@@ -72,6 +75,8 @@ export function HandoffKanbanPane() {
       const res = await api.handoffCards();
       setCards(res.cards || []);
       setHandoffDir(res.handoff_dir || '');
+      if (res.schema?.areas?.length) setSchemaAreas(res.schema.areas);
+      if (res.schema?.assignees?.length) setSchemaAssignees(res.schema.assignees);
       await refreshReviewHandoffsCount();
     } catch (err) {
       notify(`핸드오프 보드 로드 실패: ${String(err)}`, 'error');
@@ -83,6 +88,18 @@ export function HandoffKanbanPane() {
   useEffect(() => {
     void loadCards();
   }, [loadCards, handoffVersion]);
+
+  const areaOptions = useMemo(() => {
+    const set = new Set<string>(schemaAreas);
+    for (const c of cards) if (c.area) set.add(c.area);
+    return Array.from(set);
+  }, [schemaAreas, cards]);
+
+  const assigneeOptions = useMemo(() => {
+    const set = new Set<string>(schemaAssignees);
+    for (const c of cards) if (c.assignee) set.add(c.assignee);
+    return Array.from(set);
+  }, [schemaAssignees, cards]);
 
   const filtered = useMemo(() => {
     return cards.filter((c) => {
@@ -152,28 +169,35 @@ export function HandoffKanbanPane() {
   };
 
   const handleDelete = async (cardId: string) => {
+    const ok = await requestConfirm({
+      title: tx('핸드오프 카드 삭제', 'Delete Handoff Card'),
+      message: tx('이 카드를 영구 삭제할까요?\n삭제 후에는 되돌릴 수 없습니다.', 'Permanently delete this card? This cannot be undone.'),
+      confirmLabel: tx('삭제', 'Delete'),
+      danger: true,
+    });
+    if (!ok) return;
     try {
       await api.handoffDelete(cardId);
       setDraft(null);
       await loadCards();
-      notify('핸드오프 카드를 삭제했습니다.');
+      notify(tx('핸드오프 카드를 삭제했습니다.', 'Deleted handoff card.'));
     } catch (err) {
-      notify(`삭제 실패: ${String(err)}`, 'error');
+      notify(`${tx('삭제 실패', 'Delete failed')}: ${String(err)}`, 'error');
     }
   };
 
   const handleOpenLink = (rawLink: string) => {
     const trimmed = rawLink.trim();
     if (!trimmed) return;
+    if (!isSafeHandoffLink(trimmed)) {
+      notify('허용되지 않은 링크 형식입니다 (https/http 또는 [[위키링크]]만 허용).', 'error');
+      return;
+    }
     if (trimmed.startsWith('[[') && trimmed.endsWith(']]')) {
       openWikilink(trimmed.slice(2, -2));
       return;
     }
-    if (/^https?:\/\//i.test(trimmed)) {
-      void openExternal(trimmed);
-      return;
-    }
-    openWikilink(trimmed);
+    void openExternal(trimmed);
   };
 
   return (
@@ -191,15 +215,15 @@ export function HandoffKanbanPane() {
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
           <select className="ui-input kanban-filter" value={assigneeFilter} onChange={(e) => setAssigneeFilter(e.target.value)}>
-            <option value="">모든 담당</option>
-            {ASSIGNEES.map((a) => <option key={a} value={a}>{a}</option>)}
+            <option value="">{tx('모든 담당', 'All Assignees')}</option>
+            {assigneeOptions.map((a) => <option key={a} value={a}>{a}</option>)}
           </select>
           <select className="ui-input kanban-filter" value={areaFilter} onChange={(e) => setAreaFilter(e.target.value)}>
-            <option value="">모든 영역</option>
-            {AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
+            <option value="">{tx('모든 영역', 'All Areas')}</option>
+            {areaOptions.map((a) => <option key={a} value={a}>{a}</option>)}
           </select>
           <select className="ui-input kanban-filter" value={priorityFilter} onChange={(e) => setPriorityFilter(e.target.value)}>
-            <option value="">모든 우선순위</option>
+            <option value="">{tx('모든 우선순위', 'All Priorities')}</option>
             {PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
           </select>
           <button className="ui-btn" disabled={loading} onClick={() => void loadCards()}>
@@ -339,19 +363,19 @@ export function HandoffKanbanPane() {
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span>담당</span>
                   <select className="ui-input" value={draft.assignee} onChange={(e) => setDraft({ ...draft, assignee: e.target.value as HandoffAssignee })}>
-                    {ASSIGNEES.map((a) => <option key={a} value={a}>{a}</option>)}
+                    {assigneeOptions.map((a) => <option key={a} value={a}>{a}</option>)}
                   </select>
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span>상태</span>
+                  <span>{tx('상태', 'Status')}</span>
                   <select className="ui-input" value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value as HandoffStatus })}>
                     {STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
                   </select>
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span>영역</span>
+                  <span>{tx('영역', 'Area')}</span>
                   <select className="ui-input" value={draft.area} onChange={(e) => setDraft({ ...draft, area: e.target.value as HandoffArea })}>
-                    {AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
+                    {areaOptions.map((a) => <option key={a} value={a}>{a}</option>)}
                   </select>
                 </label>
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>

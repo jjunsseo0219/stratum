@@ -113,7 +113,9 @@ class TestStratumAPI(unittest.TestCase):
         config.AUTOMATION_CONFIG_FILE = (self.app_data_path / "automation-config.json").resolve()
         config.AUTOMATION_LOG_FILE = (self.app_data_path / "automation-log.jsonl").resolve()
         config.USE_REAL_RAG = False
+        config.ALLOW_INSECURE_NO_AUTH = True
         config.AUTH_TOKEN = ""
+        config.AGENT_TOKEN = ""
 
         srv_main.vault_service._last_snapshot_ts.clear()
         srv_main.vault_service.invalidate_index()
@@ -355,7 +357,7 @@ class TestStratumAPI(unittest.TestCase):
         p1_id = created.json()["proposal"]["id"]
         self.assertEqual(created.json()["proposal"]["stats"]["added"], 1)
 
-        health = self.client.get("/api/health").json()
+        health = self.client.get("/api/status").json()
         self.assertEqual(health["app"], "stratum")
         self.assertEqual(health["pending_proposals"], 1)
 
@@ -425,7 +427,9 @@ class TestStratumAPI(unittest.TestCase):
         )
 
         # Token enforcement with X-Stratum-Token
+        config.ALLOW_INSECURE_NO_AUTH = False
         config.AUTH_TOKEN = "secret-stratum-tok"
+        config.AGENT_TOKEN = "agent-stratum-tok"
         try:
             self.assertEqual(self.client.get("/api/health").status_code, 200)
             self.assertEqual(self.client.get("/api/plugins").status_code, 401)
@@ -438,7 +442,9 @@ class TestStratumAPI(unittest.TestCase):
                 200,
             )
         finally:
+            config.ALLOW_INSECURE_NO_AUTH = True
             config.AUTH_TOKEN = ""
+            config.AGENT_TOKEN = ""
 
     def test_chat_backend_jsonl_and_rag_context_adapter(self) -> None:
         from server import main as srv_main
@@ -475,47 +481,95 @@ class TestStratumAPI(unittest.TestCase):
         self.assertEqual(restored.citations[0].path, "내신/Beta Note.md")
 
     def test_inbox_submit_dedup_and_listing(self) -> None:
-        with tempfile.TemporaryDirectory() as src_tmp:
-            src_dir = Path(src_tmp)
-            f1 = src_dir / "math_midterm.pdf"
-            f1.write_bytes(b"%PDF-1.4\n%unique exam content\n")
-            f2_dup = src_dir / "renamed_copy.pdf"
-            f2_dup.write_bytes(b"%PDF-1.4\n%unique exam content\n")
-            f_sens = src_dir / "secret_notes.pdf"
-            f_sens.write_bytes(b"%PDF-1.4\n%secret\n")
+        src_dir = self.inbox_path / "exam"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        f1 = src_dir / "math_midterm.pdf"
+        f1.write_bytes(b"%PDF-1.4\n%unique exam content\n")
+        f2_dup = src_dir / "renamed_copy.pdf"
+        f2_dup.write_bytes(b"%PDF-1.4\n%unique exam content\n")
+        f_sens = src_dir / "secret_notes.pdf"
+        f_sens.write_bytes(b"%PDF-1.4\n%secret\n")
 
-            # First submit copies into inbox/exam/ and queues
-            r1 = self.client.post(
-                "/api/inbox/submit",
-                json={"file_path": str(f1), "plugin_id": "exam-analyzer"},
-            )
-            self.assertEqual(r1.status_code, 201)
-            self.assertFalse(r1.json()["duplicate"])
-            item1 = r1.json()["item"]
-            self.assertEqual(item1["subdir"], "exam")
-            self.assertTrue(Path(item1["inbox_path"]).is_file())
+        # First submit registers file inside inbox/exam/
+        r1 = self.client.post(
+            "/api/inbox/submit",
+            json={"file_path": str(f1), "plugin_id": "exam-analyzer"},
+        )
+        self.assertEqual(r1.status_code, 201)
+        self.assertFalse(r1.json()["duplicate"])
+        item1 = r1.json()["item"]
+        self.assertEqual(item1["subdir"], "exam")
+        self.assertTrue(Path(item1["inbox_path"]).is_file())
 
-            # Different filename, identical bytes -> deduplicated (HTTP 200)
-            r2 = self.client.post(
-                "/api/inbox/submit",
-                json={"file_path": str(f2_dup), "plugin_id": "exam-analyzer"},
-            )
-            self.assertEqual(r2.status_code, 200)
-            self.assertTrue(r2.json()["duplicate"])
-            self.assertEqual(r2.json()["sha256"], r1.json()["sha256"])
+        # Different filename, identical bytes -> deduplicated (HTTP 200)
+        r2 = self.client.post(
+            "/api/inbox/submit",
+            json={"file_path": str(f2_dup), "plugin_id": "exam-analyzer"},
+        )
+        self.assertEqual(r2.status_code, 200)
+        self.assertTrue(r2.json()["duplicate"])
+        self.assertEqual(r2.json()["sha256"], r1.json()["sha256"])
 
-            # Sensitive filename blocked
-            r3 = self.client.post(
-                "/api/inbox/submit",
-                json={"file_path": str(f_sens), "plugin_id": "exam-analyzer"},
-            )
-            self.assertEqual(r3.status_code, 403)
+        # Sensitive filename blocked
+        r3 = self.client.post(
+            "/api/inbox/submit",
+            json={"file_path": str(f_sens), "plugin_id": "exam-analyzer"},
+        )
+        self.assertEqual(r3.status_code, 403)
 
-            # Listing & health counter
-            listed = self.client.get("/api/inbox/items?status=queued").json()
-            self.assertEqual(listed["queued_count"], 1)
-            self.assertEqual(len(listed["items"]), 1)
-            self.assertEqual(self.client.get("/api/health").json()["queued_inbox"], 1)
+        # Listing & status counter
+        listed = self.client.get("/api/inbox/items?status=queued").json()
+        self.assertEqual(listed["queued_count"], 1)
+        self.assertEqual(len(listed["items"]), 1)
+        self.assertEqual(self.client.get("/api/status").json()["queued_inbox"], 1)
+
+    def test_proposals_batch_accept_conflict_isolation(self) -> None:
+        # Clean new note proposal
+        p_ok = self.client.post(
+            "/api/proposals",
+            json={
+                "path": "프로젝트/BatchNew.md",
+                "content": "---\ntitle: BatchNew\n---\n\nhello\n",
+                "reason": "batch ok",
+                "require_review": True,
+            },
+        ).json()["proposal"]["id"]
+
+        # Conflicting edit proposal on existing note
+        alpha_rel = "프로젝트/Alpha Note.md"
+        alpha_abs = self.vault_path / alpha_rel
+        orig = alpha_abs.read_text(encoding="utf-8")
+        p_conf = self.client.post(
+            "/api/proposals",
+            json={
+                "path": alpha_rel,
+                "content": orig + "\nbatch conflict line\n",
+                "reason": "batch conflict",
+                "require_review": True,
+            },
+        ).json()["proposal"]["id"]
+        alpha_abs.write_text(orig + "\nexternal change\n", encoding="utf-8")
+
+        res = self.client.post(
+            "/api/proposals/batch",
+            json={"action": "accept", "ids": [p_ok, p_conf], "note": "일괄 검토"},
+        )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["succeeded"], [p_ok])
+        self.assertEqual(body["conflicts"], [p_conf])
+        self.assertTrue((self.vault_path / "프로젝트" / "BatchNew.md").is_file())
+
+    def test_delete_entry_moves_to_trash_and_records_recovery(self) -> None:
+        target = "프로젝트/Orphan Draft.md"
+        self.assertTrue((self.vault_path / target).is_file())
+        res = self.client.post("/api/entries/delete", json={"path": target})
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse((self.vault_path / target).exists())
+        trash_file = self.vault_path / ".trash" / res.json()["trash_name"]
+        self.assertTrue(trash_file.is_file())
+        snaps = self.client.get(f"/api/recovery/list?path={target}").json()["snapshots"]
+        self.assertGreaterEqual(len(snaps), 1)
 
 
 if __name__ == "__main__":

@@ -19,6 +19,17 @@ PLUGIN_SUBDIRS = {
     "office-converter": "office",
 }
 
+PLUGIN_ALLOWED_EXTS: dict[str, frozenset[str]] = {
+    "exam-analyzer": frozenset({".pdf", ".png", ".jpg", ".jpeg", ".webp"}),
+    "office-converter": frozenset({".hwpx", ".hwp", ".docx", ".pptx", ".xlsx", ".csv"}),
+}
+ALL_ALLOWED_EXTS = frozenset().union(*PLUGIN_ALLOWED_EXTS.values())
+
+
+def _allowed_exts_for_plugin(plugin_id: str) -> frozenset[str]:
+    pid = (plugin_id or "").strip().lower()
+    return PLUGIN_ALLOWED_EXTS.get(pid, ALL_ALLOWED_EXTS)
+
 
 def compute_file_sha256(fp: Path) -> str:
     """Stream-hash a file in 64KB chunks."""
@@ -72,16 +83,13 @@ class InboxService:
         plugin_id: str = "exam-analyzer",
         copy_to_inbox: bool = True,
     ) -> dict[str, Any]:
-        raw_path = (file_path or "").strip()
-        if not raw_path or "\x00" in raw_path:
-            raise ValueError("Invalid file_path")
-        src = Path(raw_path).expanduser().resolve()
-        if not src.exists():
-            raise FileNotFoundError(f"File not found: {src}")
-        if not src.is_file():
-            raise ValueError(f"Not a file: {src}")
-        if config.is_sensitive_name(src.name):
-            raise PermissionError("Sensitive file submission blocked")
+        _ = copy_to_inbox  # Files must already reside inside INBOX_DIR (use stage_uploaded_file or native picker).
+        allowed_exts = _allowed_exts_for_plugin(plugin_id)
+        src = config.resolve_inbox_path(
+            file_path,
+            must_exist=True,
+            allowed_extensions=allowed_exts,
+        )
 
         sha256 = compute_file_sha256(src)
         index = self._read_index()
@@ -98,24 +106,7 @@ class InboxService:
                 }
 
         subdir = _plugin_subdir(plugin_id)
-        inbox_root = config.INBOX_DIR.resolve()
-        already_in_inbox = False
-        try:
-            src.relative_to(inbox_root)
-            already_in_inbox = True
-        except ValueError:
-            already_in_inbox = False
-
-        if copy_to_inbox and not already_in_inbox:
-            target_dir = inbox_root / subdir
-            target_dir.mkdir(parents=True, exist_ok=True)
-            dest = target_dir / src.name
-            if dest.exists():
-                dest = target_dir / f"{src.stem}_{sha256[:8]}{src.suffix}"
-            shutil.copy2(str(src), str(dest))
-            inbox_path = str(dest.resolve())
-        else:
-            inbox_path = str(src)
+        inbox_path = str(src)
 
         now = _now_iso()
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -125,7 +116,7 @@ class InboxService:
             "plugin_id": (plugin_id or "exam-analyzer").strip() or "exam-analyzer",
             "subdir": subdir,
             "filename": Path(inbox_path).name,
-            "original_path": str(src),
+            "original_path": inbox_path,
             "inbox_path": inbox_path,
             "size": src.stat().st_size,
             "status": "queued",
@@ -142,6 +133,47 @@ class InboxService:
             "sha256": sha256,
             "item": item,
         }
+
+    def stage_uploaded_file(
+        self,
+        filename: str,
+        temp_file: Path,
+        plugin_id: str = "exam-analyzer",
+    ) -> dict[str, Any]:
+        """Safely stage a streamed upload into INBOX_DIR/<subdir>/ and register it in the queue."""
+        raw_name = Path(str(filename or "").replace("\\", "/")).name
+        cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', "_", raw_name).strip(" .")
+        if not cleaned or cleaned.startswith("."):
+            raise ValueError("Invalid upload filename")
+        if config.is_sensitive_path(cleaned):
+            raise PermissionError("Sensitive file submission blocked")
+        ext = Path(cleaned).suffix.lower()
+        allowed_exts = _allowed_exts_for_plugin(plugin_id)
+        if ext not in allowed_exts:
+            raise ValueError(f"Unsupported file extension for {plugin_id}: {ext}")
+
+        sha256 = compute_file_sha256(temp_file)
+        for existing in self._read_index()["items"]:
+            if existing.get("sha256") == sha256:
+                return {
+                    "ok": True,
+                    "duplicate": True,
+                    "sha256": sha256,
+                    "item": existing,
+                    "message": f"이미 등록된 동일 파일입니다 ({existing.get('filename', cleaned)}).",
+                }
+
+        subdir = _plugin_subdir(plugin_id)
+        target_dir = (config.INBOX_DIR.resolve() / subdir).resolve()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        stem = Path(cleaned).stem or "upload"
+        dest = (target_dir / cleaned).resolve()
+        dest.relative_to(target_dir)
+        if dest.exists():
+            dest = (target_dir / f"{stem}_{sha256[:8]}{ext}").resolve()
+            dest.relative_to(target_dir)
+        shutil.copy2(str(temp_file), str(dest))
+        return self.submit_file(str(dest), plugin_id=plugin_id, copy_to_inbox=False)
 
     def list_items(self, status: str = "all", plugin_id: str = "") -> list[dict[str, Any]]:
         norm_status = (status or "all").strip().lower()

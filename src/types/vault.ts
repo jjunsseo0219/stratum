@@ -514,9 +514,9 @@ export interface ChatHealth {
   plugin_enabled: boolean;
 }
 
-export type HandoffAssignee = '에이전트 B' | '에이전트 A' | '사용자';
+export type HandoffAssignee = '에이전트 B' | '에이전트 A' | '사용자' | string;
 export type HandoffStatus = '대기' | '에이전트 B 진행 중' | '에이전트 A 진행 중' | '확인 필요' | '완료';
-export type HandoffArea = '틈 포털' | '로컬 위키' | '학교·자치회' | '일상·자동화' | '기타';
+export type HandoffArea = string;
 export type HandoffPriority = '높음' | '보통' | '낮음';
 export type HandoffBox = 'from-gemini' | 'from-pickle' | 'done';
 
@@ -689,6 +689,12 @@ declare global {
       showInFolder: (relPath: string) => Promise<DesktopActionResult>;
       openWithDefaultApp: (relPath: string) => Promise<DesktopActionResult>;
       startFileDrag: (relPath: string) => void;
+      pickInboxFile?: (
+        pluginId: 'exam-analyzer' | 'office-converter'
+      ) => Promise<{ ok: boolean; canceled?: boolean; inboxPath?: string; filename?: string; error?: string }>;
+      pickVaultFolder?: () => Promise<{ ok: boolean; canceled?: boolean; vaultRoot?: string; error?: string }>;
+      openVaultFolder?: () => Promise<DesktopActionResult>;
+      trashFile?: (relPath: string) => Promise<DesktopActionResult>;
       platform: string;
     };
   }

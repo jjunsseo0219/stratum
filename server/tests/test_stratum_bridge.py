@@ -88,21 +88,22 @@ class TestStratumBridge(unittest.TestCase):
         self.assertEqual(proposed["mode"], "offline")
         prop_id = proposed["proposal"]["id"]
 
-        # 3. inbox_submit offline + SHA-256 dedup
-        with tempfile.TemporaryDirectory() as src_tmp:
-            f1 = Path(src_tmp) / "exam1.pdf"
-            f1.write_bytes(b"%PDF-1.4\n%offline-bridge\n")
-            f2 = Path(src_tmp) / "exam1_copy.pdf"
-            f2.write_bytes(b"%PDF-1.4\n%offline-bridge\n")
+        # 3. inbox_submit offline + SHA-256 dedup (files must live inside INBOX_DIR)
+        src_dir = self.inbox / "exam"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        f1 = src_dir / "exam1.pdf"
+        f1.write_bytes(b"%PDF-1.4\n%offline-bridge\n")
+        f2 = src_dir / "exam1_copy.pdf"
+        f2.write_bytes(b"%PDF-1.4\n%offline-bridge\n")
 
-            s1 = stratum_bridge.inbox_submit(str(f1), "exam-analyzer")
-            self.assertTrue(s1["ok"])
-            self.assertEqual(s1["mode"], "offline")
-            self.assertFalse(s1["duplicate"])
+        s1 = stratum_bridge.inbox_submit(str(f1), "exam-analyzer")
+        self.assertTrue(s1["ok"])
+        self.assertEqual(s1["mode"], "offline")
+        self.assertFalse(s1["duplicate"])
 
-            s2 = stratum_bridge.inbox_submit(str(f2), "exam-analyzer")
-            self.assertTrue(s2["ok"])
-            self.assertTrue(s2["duplicate"])
+        s2 = stratum_bridge.inbox_submit(str(f2), "exam-analyzer")
+        self.assertTrue(s2["ok"])
+        self.assertTrue(s2["duplicate"])
 
         # 4. list_pending_reviews aggregates proposals + inbox + 확인 필요 notes
         reviews = stratum_bridge.list_pending_reviews()
@@ -201,11 +202,12 @@ class TestStratumBridge(unittest.TestCase):
             self.assertEqual(reviews["counts"]["queued_inbox"], 1)
             self.assertEqual(reviews["counts"]["review_handoffs"], 1)
 
-            with tempfile.TemporaryDirectory() as src_tmp:
-                f = Path(src_tmp) / "live.pdf"
-                f.write_bytes(b"%PDF-1.4\n%live\n")
-                sub = stratum_bridge.inbox_submit(str(f), "exam-analyzer")
-                self.assertEqual(sub["mode"], "live")
+            live_exam_dir = self.inbox / "exam"
+            live_exam_dir.mkdir(parents=True, exist_ok=True)
+            f = live_exam_dir / "live.pdf"
+            f.write_bytes(b"%PDF-1.4\n%live\n")
+            sub = stratum_bridge.inbox_submit(str(f), "exam-analyzer")
+            self.assertEqual(sub["mode"], "live")
 
             self.assertTrue(all(tok == token for _, _, tok in recorded))
             self.assertEqual(len(recorded), 6)
@@ -220,13 +222,13 @@ class TestStratumBridge(unittest.TestCase):
             title="에이전트 B 요청 작업",
             assignee="에이전트 A",
             status="대기",
-            area="로컬 위키",
+            area="문서·위키",
         )
         stratum_bridge.handoff_create(
             title="사용자 확인 작업",
             assignee="사용자",
             status="확인 필요",
-            area="틈 포털",
+            area="프로젝트",
         )
         gm = stratum_bridge.handoff_list(assignee="에이전트 A", status="대기")
         self.assertTrue(gm["ok"])
@@ -234,20 +236,23 @@ class TestStratumBridge(unittest.TestCase):
         self.assertEqual(gm["count"], 1)
         self.assertEqual(gm["review_count"], 1)
 
-        with tempfile.TemporaryDirectory() as src_tmp:
-            pdf = Path(src_tmp) / "q.pdf"
-            pdf.write_bytes(b"%PDF-1.4\n%q\n")
-            ex = stratum_bridge.exam_analyze(file_path=str(pdf))
-            self.assertTrue(ex["ok"])
-            self.assertTrue(ex["queued_only"])
-            self.assertEqual(ex["mode"], "offline")
+        ex_dir = self.inbox / "exam"
+        off_dir = self.inbox / "office"
+        ex_dir.mkdir(parents=True, exist_ok=True)
+        off_dir.mkdir(parents=True, exist_ok=True)
+        pdf = ex_dir / "q.pdf"
+        pdf.write_bytes(b"%PDF-1.4\n%q\n")
+        ex = stratum_bridge.exam_analyze(file_path=str(pdf))
+        self.assertTrue(ex["ok"])
+        self.assertTrue(ex["queued_only"])
+        self.assertEqual(ex["mode"], "offline")
 
-            csv_f = Path(src_tmp) / "t.csv"
-            csv_f.write_text("a,b\n1,2\n", encoding="utf-8")
-            oc = stratum_bridge.office_convert(file_path=str(csv_f))
-            self.assertTrue(oc["ok"])
-            self.assertTrue(oc["queued_only"])
-            self.assertEqual(oc["mode"], "offline")
+        csv_f = off_dir / "t.csv"
+        csv_f.write_text("a,b\n1,2\n", encoding="utf-8")
+        oc = stratum_bridge.office_convert(file_path=str(csv_f))
+        self.assertTrue(oc["ok"])
+        self.assertTrue(oc["queued_only"])
+        self.assertEqual(oc["mode"], "offline")
 
         lint_off = stratum_bridge.vault_lint()
         self.assertFalse(lint_off["ok"])
@@ -380,8 +385,11 @@ class TestStratumBridge(unittest.TestCase):
         rep_off = stratum_bridge.generate_chronicle_report(period="all", save_to_vault=True)
         self.assertTrue(rep_off["ok"])
         self.assertEqual(rep_off["mode"], "offline")
-        self.assertTrue(rep_off["saved"])
-        self.assertTrue((self.vault / rep_off["saved_path"]).is_file())
+        # Offline fallback routes through ProposalStore rather than overwriting vault directly.
+        self.assertFalse(rep_off["saved"])
+        self.assertTrue(rep_off["proposed"])
+        self.assertEqual(rep_off["proposal"]["status"], "pending")
+        self.assertFalse((self.vault / rep_off["suggested_path"]).exists())
 
         token = "chron-tok"
 

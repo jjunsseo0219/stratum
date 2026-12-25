@@ -29,6 +29,7 @@ export function Ribbon() {
     theme,
     setTheme,
     setModal,
+    openReviewModal,
     gitStatus,
     pendingProposalsCount,
     reviewExamsCount,
@@ -108,7 +109,7 @@ export function Ribbon() {
             `검수 센터 (Diff 제안 ${pendingProposalsCount}건${examEnabled ? ` · 시험지 검수 ${visibleExamCount}건` : ''}, Ctrl+Shift+R)`,
             `Review Center (${pendingProposalsCount} diff proposals${examEnabled ? ` · ${visibleExamCount} exam reviews` : ''}, Ctrl+Shift+R)`
           )}
-          onClick={() => setModal('proposals')}
+          onClick={() => openReviewModal('proposals')}
         >
           <FileDiff size={17} />
           {totalPendingReviews > 0 && (
@@ -117,7 +118,7 @@ export function Ribbon() {
         </button>
         <button
           className="ribbon-btn"
-          title={tx('볼트 Lint 점검 (깨진 링크·고아·스키마)', 'Vault Lint (broken links, orphans, schema)')}
+          title={tx('문서 건강 점검 (깨진 링크·고아 노트·속성 누락)', 'Vault Health Check (broken links, orphans, properties)')}
           onClick={() => setModal('lint')}
         >
           <ShieldAlert size={18} />

@@ -2,12 +2,12 @@
   "id": "exam-analyzer",
   "name": "시험지 자동 분석기",
   "version": "0.1.0",
-  "description": "inbox/exam/에 투입된 PDF·스캔 시험지를 분석해 내신/ 초안(확인 필요)과 그레이스케일 압축 PDF를 생성합니다.",
+  "description": "inbox/exam/에 투입된 PDF·스캔 시험지를 분석해 초안 노트(확인 필요)와 그레이스케일 압축 PDF를 생성합니다.",
   "permissions": ["vault:read", "vault:write", "inbox:process", "ui:panel"],
   "contributes": {
     "inbox": ["exam"],
     "ui": ["review-modal-tab"],
     "worker": ["exam-analyzer"]
   },
-  "default_enabled": true
+  "default_enabled": false
 }

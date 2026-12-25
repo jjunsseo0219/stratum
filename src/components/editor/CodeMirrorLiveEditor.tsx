@@ -186,6 +186,19 @@ function createLivePreviewPlugin(
               }
             }
 
+            // Inline italic *text* (single asterisk, excluding **)
+            for (const m of text.matchAll(/(?<!\*)\*([^*\n]+)\*(?!\*)/g)) {
+              const s = line.from + (m.index ?? 0);
+              const e = s + m[0].length;
+              if (!isActive) {
+                decoItems.push({ from: s, to: s + 1, deco: Decoration.replace({}) });
+                decoItems.push({ from: s + 1, to: e - 1, deco: Decoration.mark({ class: 'cm-lp-em' }) });
+                decoItems.push({ from: e - 1, to: e, deco: Decoration.replace({}) });
+              } else {
+                decoItems.push({ from: s + 1, to: e - 1, deco: Decoration.mark({ class: 'cm-lp-em' }) });
+              }
+            }
+
             // Inline strikethrough ~~text~~
             for (const m of text.matchAll(/~~([^~\n]+)~~/g)) {
               const s = line.from + (m.index ?? 0);
@@ -208,7 +221,7 @@ function createLivePreviewPlugin(
               const isEmbed = m[0].startsWith('!');
               const openLen = isEmbed ? 3 : 2;
               const pipeIdx = inner.indexOf('|');
-              const attr = { 'data-wikilink': inner };
+              const attr = { 'data-wikilink': inner, title: 'Ctrl+클릭으로 열기' };
               if (!isActive && !isEmbed) {
                 if (pipeIdx !== -1) {
                   decoItems.push({ from: s, to: s + openLen + pipeIdx + 1, deco: Decoration.replace({}) });
@@ -293,11 +306,11 @@ function createLivePreviewPlugin(
       eventHandlers: {
         mousedown(event) {
           const el = (event.target as HTMLElement)?.closest?.('[data-wikilink]') as HTMLElement | null;
-          if (el && (event.ctrlKey || event.metaKey || event.button === 0)) {
+          if (el && (event.ctrlKey || event.metaKey || event.altKey)) {
             const target = el.getAttribute('data-wikilink');
-            if (target && (event.ctrlKey || event.metaKey || !el.closest('.cm-activeLine'))) {
+            if (target) {
               event.preventDefault();
-              onWikilinkClick(target, event.ctrlKey || event.metaKey);
+              onWikilinkClick(target, event.shiftKey);
               return true;
             }
           }
@@ -374,6 +387,31 @@ export function CodeMirrorLiveEditor({
       };
     };
 
+    const wrapSelection = (marker: string) => (view: EditorView): boolean => {
+      const sel = view.state.selection.main;
+      const selected = view.state.doc.sliceString(sel.from, sel.to);
+      if (selected) {
+        if (selected.startsWith(marker) && selected.endsWith(marker) && selected.length >= marker.length * 2) {
+          const unwrapped = selected.slice(marker.length, selected.length - marker.length);
+          view.dispatch({
+            changes: { from: sel.from, to: sel.to, insert: unwrapped },
+            selection: { anchor: sel.from, head: sel.from + unwrapped.length },
+          });
+        } else {
+          view.dispatch({
+            changes: { from: sel.from, to: sel.to, insert: `${marker}${selected}${marker}` },
+            selection: { anchor: sel.from + marker.length, head: sel.to + marker.length },
+          });
+        }
+      } else {
+        view.dispatch({
+          changes: { from: sel.from, to: sel.from, insert: `${marker}${marker}` },
+          selection: { anchor: sel.from + marker.length },
+        });
+      }
+      return true;
+    };
+
     const exts: Extension[] = [
       EditorView.lineWrapping,
       history(),
@@ -381,7 +419,15 @@ export function CodeMirrorLiveEditor({
       syntaxHighlighting(sourceHighlight),
       markdown({ base: markdownLanguage }),
       autocompletion({ override: [wikilinkComplete] }),
-      keymap.of([...defaultKeymap, ...historyKeymap, ...completionKeymap, ...foldKeymap, ...searchKeymap]),
+      keymap.of([
+        { key: 'Mod-b', run: wrapSelection('**') },
+        { key: 'Mod-i', run: wrapSelection('*') },
+        ...defaultKeymap,
+        ...historyKeymap,
+        ...completionKeymap,
+        ...foldKeymap,
+        ...searchKeymap,
+      ]),
       EditorView.updateListener.of((u) => {
         if (u.docChanged) {
           const next = u.state.doc.toString();

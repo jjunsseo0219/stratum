@@ -179,7 +179,7 @@ export function ChroniclePane() {
               checked={includeLint}
               onChange={(e) => setIncludeLint(e.target.checked)}
             />
-            {tx('lint 포함', 'Include lint')}
+            {tx('점검 로그 포함', 'Include health logs')}
           </label>
           <button className="ui-btn" disabled={loading} onClick={() => void fetchChronicle()}>
             <RefreshCw size={13} />
@@ -223,7 +223,7 @@ export function ChroniclePane() {
             <strong className="chronicle-kpi-value">{summary?.past_snapshot_count ?? 0}</strong>
             <span className="chronicle-kpi-sub">
               {(summary?.lint_skipped ?? 0) > 0
-                ? tx(`lint ${summary?.lint_skipped}건 숨김`, `${summary?.lint_skipped} lint hidden`)
+                ? tx(`점검 로그 ${summary?.lint_skipped}건 숨김`, `${summary?.lint_skipped} health logs hidden`)
                 : tx('아카이브 보관본', 'Archived revisions')}
             </span>
           </div>

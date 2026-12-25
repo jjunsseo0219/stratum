@@ -62,8 +62,11 @@ class TestHandoffPhase2A(unittest.TestCase):
         config.PLUGIN_STATE_FILE = (self.app_data / "plugin-state.json").resolve()
         config.PLUGINS_DIR = (ROOT_DIR / "plugins").resolve()
         config.USE_REAL_RAG = False
+        config.ALLOW_INSECURE_NO_AUTH = True
         config.AUTH_TOKEN = ""
+        config.AGENT_TOKEN = ""
 
+        self.srv_main = srv_main
         self.client = TestClient(srv_main.app)
 
     def tearDown(self) -> None:
@@ -82,16 +85,20 @@ class TestHandoffPhase2A(unittest.TestCase):
         plugins = {p["id"]: p for p in res.json()["plugins"]}
         self.assertIn("pickle-handoff", plugins)
         self.assertTrue(plugins["pickle-handoff"]["valid"])
-        self.assertTrue(plugins["pickle-handoff"]["enabled"])
+        self.assertFalse(plugins["pickle-handoff"]["default_enabled"])
+        tog = self.client.post("/api/plugins/pickle-handoff/toggle", json={"enabled": True})
+        self.assertEqual(tog.status_code, 200)
+        self.assertTrue(tog.json()["plugin"]["enabled"])
 
     def test_handoff_crud_outbox_routing_and_done_move(self) -> None:
+        self.srv_main.plugin_loader.set_enabled("pickle-handoff", True)
         created = self.client.post(
             "/api/handoff/cards",
             json={
-                "title": "틈 포털 피드 점검",
+                "title": "프로젝트 피드 점검",
                 "assignee": "에이전트 B",
                 "status": "대기",
-                "area": "틈 포털",
+                "area": "프로젝트",
                 "priority": "높음",
                 "summary": "모바일 카드 여백 확인",
                 "link": "[[샘플_프로젝트_문서]]",
@@ -116,11 +123,11 @@ class TestHandoffPhase2A(unittest.TestCase):
             json={"status": "확인 필요", "append_note": "검토 완료"},
         )
         self.assertEqual(rev.status_code, 200)
-        self.assertEqual(self.client.get("/api/health").json()["review_handoffs"], 1)
+        self.assertEqual(self.client.get("/api/status").json()["review_handoffs"], 1)
         self.assertIn("검토 완료", rev.json()["card"]["body"])
 
         # Filter listing
-        f_res = self.client.get("/api/handoff/cards", params={"assignee": "에이전트 B", "area": "틈 포털"}).json()
+        f_res = self.client.get("/api/handoff/cards", params={"assignee": "에이전트 B", "area": "프로젝트"}).json()
         self.assertEqual(len(f_res["cards"]), 1)
 
         # Transition to 완료 -> file moves to done/
@@ -129,18 +136,19 @@ class TestHandoffPhase2A(unittest.TestCase):
         self.assertEqual(done.json()["card"]["box"], "done")
         self.assertFalse(orig_fp.exists())
         self.assertTrue(Path(done.json()["card"]["file_path"]).is_file())
-        self.assertEqual(self.client.get("/api/health").json()["review_handoffs"], 0)
+        self.assertEqual(self.client.get("/api/status").json()["review_handoffs"], 0)
 
         # Delete
         self.assertEqual(self.client.delete(f"/api/handoff/cards/{card_id}").status_code, 200)
         self.assertEqual(len(self.client.get("/api/handoff/cards").json()["cards"]), 0)
 
     def test_stratum_bridge_handoff_offline_and_cross_compat(self) -> None:
+        self.srv_main.plugin_loader.set_enabled("pickle-handoff", True)
         c = stratum_bridge.handoff_create(
             title="오프라인 테스트 카드",
             assignee="제미나이(안티그래비티)",
             status="대기",
-            area="로컬 위키",
+            area="문서·위키",
             priority="보통",
             summary="브리지 호환성 확인",
             box="from-pickle",
@@ -166,7 +174,7 @@ class TestHandoffPhase2A(unittest.TestCase):
         # Complete via bridge -> moves to done/
         d = stratum_bridge.handoff_update(cid, status="완료")
         self.assertEqual(d["card"]["box"], "done")
-        self.assertEqual(self.client.get("/api/health").json()["review_handoffs"], 0)
+        self.assertEqual(self.client.get("/api/status").json()["review_handoffs"], 0)
 
 
 if __name__ == "__main__":

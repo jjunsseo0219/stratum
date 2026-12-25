@@ -43,18 +43,19 @@ class ExamService:
         self.inbox_service = inbox_service
         self.plugin_loader = plugin_loader
         self.chat_service = chat_service
-        self._worker = _load_exam_worker()
+        self._worker: Any = None
 
-    def _ensure_enabled(self) -> None:
-        try:
-            p = self.plugin_loader.get_plugin(EXAM_PLUGIN_ID)
-        except FileNotFoundError as exc:
-            raise ValueError("exam-analyzer 플러그인을 찾을 수 없습니다.") from exc
-        if not p.get("valid") or not p.get("enabled"):
-            raise ValueError("exam-analyzer 플러그인이 비활성화되어 있습니다. 설정에서 활성화하세요.")
+    def _ensure_enabled(self, permission: str = "inbox:process") -> None:
+        self.plugin_loader.require_permission(EXAM_PLUGIN_ID, permission)
+
+    def _get_worker(self) -> Any:
+        self._ensure_enabled("inbox:process")
+        if self._worker is None:
+            self._worker = _load_exam_worker()
+        return self._worker
 
     def scan_inbox(self) -> dict[str, Any]:
-        self._ensure_enabled()
+        self._ensure_enabled("inbox:process")
         return self.inbox_service.scan_plugin_folder(EXAM_PLUGIN_ID)
 
     def analyze_item(
@@ -62,14 +63,16 @@ class ExamService:
         item_id: str,
         dpi: int = 165,
         jpeg_quality: int = 75,
+        allow_cli: bool = True,
     ) -> dict[str, Any]:
-        self._ensure_enabled()
+        self._ensure_enabled("vault:write")
+        worker = self._get_worker()
         item = self.inbox_service.get_item(item_id)
         src_path = Path(str(item.get("inbox_path") or item.get("original_path") or ""))
         if not src_path.is_file():
             raise FileNotFoundError(f"원본 시험지 파일을 찾을 수 없습니다: {src_path}")
 
-        res = self._worker.analyze_to_vault(
+        res = worker.analyze_to_vault(
             src_path=src_path,
             sha256=str(item.get("sha256") or ""),
             vault_service=self.vault_service,
@@ -77,6 +80,7 @@ class ExamService:
             chat_service=self.chat_service,
             dpi=dpi,
             jpeg_quality=jpeg_quality,
+            allow_cli=allow_cli,
         )
         updated = self.inbox_service.update_item(
             item_id,
@@ -98,23 +102,25 @@ class ExamService:
         file_path: str,
         dpi: int = 165,
         jpeg_quality: int = 75,
+        allow_cli: bool = True,
     ) -> dict[str, Any]:
-        self._ensure_enabled()
+        self._ensure_enabled("inbox:process")
         sub = self.inbox_service.submit_file(file_path, plugin_id=EXAM_PLUGIN_ID, copy_to_inbox=True)
         item = sub["item"]
         if sub["duplicate"] and item.get("status") in ("review_needed", "approved"):
             return {"ok": True, "duplicate": True, "item": item, "analysis": None}
-        res = self.analyze_item(item["id"], dpi=dpi, jpeg_quality=jpeg_quality)
+        res = self.analyze_item(item["id"], dpi=dpi, jpeg_quality=jpeg_quality, allow_cli=allow_cli)
         res["duplicate"] = bool(sub["duplicate"])
         return res
 
     def approve_item(self, item_id: str) -> dict[str, Any]:
+        self._ensure_enabled("vault:write")
         item = self.inbox_service.get_item(item_id)
         note_rel = str(item.get("output_note_path") or "").strip()
         if not note_rel:
             raise ValueError("연결된 분석 노트가 없습니다.")
 
-        abs_note = config.resolve_vault_path(note_rel, must_exist=True)
+        abs_note = config.resolve_vault_path(note_rel, must_exist=True, allowed_extensions={".md"})
         raw = abs_note.read_text(encoding="utf-8", errors="replace")
         fm_match = re.match(r"^---\r?\n([\s\S]*?)\r?\n---(\r?\n|$)", raw)
         if fm_match:
