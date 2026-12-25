@@ -95,10 +95,10 @@ class TestHandoffPhase2A(unittest.TestCase):
         created = self.client.post(
             "/api/handoff/cards",
             json={
-                "title": "틈 포털 피드 점검",
+                "title": "프로젝트 피드 점검",
                 "assignee": "에이전트 B",
                 "status": "대기",
-                "area": "틈 포털",
+                "area": "프로젝트",
                 "priority": "높음",
                 "summary": "모바일 카드 여백 확인",
                 "link": "[[샘플_프로젝트_문서]]",
@@ -127,7 +127,7 @@ class TestHandoffPhase2A(unittest.TestCase):
         self.assertIn("검토 완료", rev.json()["card"]["body"])
 
         # Filter listing
-        f_res = self.client.get("/api/handoff/cards", params={"assignee": "에이전트 B", "area": "틈 포털"}).json()
+        f_res = self.client.get("/api/handoff/cards", params={"assignee": "에이전트 B", "area": "프로젝트"}).json()
         self.assertEqual(len(f_res["cards"]), 1)
 
         # Transition to 완료 -> file moves to done/
@@ -148,7 +148,7 @@ class TestHandoffPhase2A(unittest.TestCase):
             title="오프라인 테스트 카드",
             assignee="제미나이(안티그래비티)",
             status="대기",
-            area="로컬 위키",
+            area="문서·위키",
             priority="보통",
             summary="브리지 호환성 확인",
             box="from-pickle",

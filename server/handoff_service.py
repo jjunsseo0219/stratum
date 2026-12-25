@@ -22,7 +22,7 @@ def _load_kanban_store() -> Any:
 
 
 class HandoffService:
-    """Manages Google Drive handoff/{from-gemini,from-pickle,done} cards via pickle-handoff plugin."""
+    """Manages handoff/{from-gemini,from-pickle,done} cards via pickle-handoff plugin."""
 
     def __init__(self, plugin_loader: PluginLoader) -> None:
         self.plugin_loader = plugin_loader

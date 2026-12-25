@@ -1,8 +1,8 @@
 # Stratum Plugins (`plugins/`)
 
-이 디렉터리는 **Stratum**(구 `obsidian-next`)의 개인 워크플로우 플러그인을 두는 곳입니다.
+이 디렉터리는 **Stratum**의 워크플로우 플러그인을 두는 곳입니다.
 Core(에디터 · 뷰어 · 3D 그래프 · Hybrid RRF · Drag-Out · 단일 MCP)는 깨끗하게 유지하고,
-개인 워크플로우(`exam-analyzer`, `chat-gemini-cli`, `pickle-handoff`, `office-converter`, `pc-quick-find`)는
+번들 워크플로우(`exam-analyzer`, `chat-gemini-cli`, `pickle-handoff`, `office-converter`)는
 아래 최소 매니페스트 규약에 따라 탈부착합니다.
 
 ## 폴더 구조
@@ -50,7 +50,8 @@ plugins/
 
 ## 활성화 상태 저장 위치 (고장 격리 · Git 분리)
 - 사용자별 플러그인 ON/OFF 상태는 레포를 오염시키지 않도록 앱 데이터 폴더에 별도로 저장됩니다:
-  `%LOCALAPPDATA%\stratum\plugin-state.json`
+  - Windows: `%LOCALAPPDATA%\stratum\plugin-state.json`
+  - macOS / Linux: `~/.local/share/stratum/plugin-state.json` (`$XDG_DATA_HOME/stratum/plugin-state.json`)
 - 형식 (Rust `serde` 직결 호환 순수 JSON):
   ```json
   {

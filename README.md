@@ -55,7 +55,7 @@ python -m venv .venv
 # source .venv/bin/activate
 pip install -r requirements.txt
 
-# 3. 환경 변수 설정 (선택 — 기본값으로도 동작합니다)
+# 3. 환경 변수 설정 (선택 — `.env` 파일은 시작 시 자동 로드되며 기본값으로도 동작합니다)
 cp .env.example .env
 
 # 4. 실행 (프로덕션 빌드 후 Electron 실행)
@@ -67,9 +67,13 @@ npm run dev
 
 Electron 없이 백엔드와 웹 프론트를 따로 실행할 수도 있습니다:
 
+> **보안 주의 (로컬 전용):** 보안 패치 이후 백엔드는 기본으로 무작위 `STRATUM_TOKEN`을 생성합니다. Electron 없이 브라우저에서 `dev:web`으로 접속하려면 **신뢰된 로컬 개발 환경에서만** `STRATUM_ALLOW_NO_AUTH=1`을 지정하세요. (Electron 실행 시에는 `.env` 설정과 무관하게 항상 토큰 인증이 강제됩니다.)
+
 ```bash
-# 터미널 1
-npm run dev:server
+# 터미널 1 (macOS / Linux)
+STRATUM_ALLOW_NO_AUTH=1 npm run dev:server
+# 터미널 1 (Windows PowerShell)
+# $env:STRATUM_ALLOW_NO_AUTH="1"; npm run dev:server
 
 # 터미널 2
 npm run dev:web
@@ -79,27 +83,36 @@ npm run dev:web
 
 ## 환경 변수
 
-모든 경로는 환경 변수로 재정의할 수 있으며, 미설정 시 사용자 홈 / 앱 데이터 디렉터리 아래 안전한 기본 경로를 사용합니다. 상세 목록은 [.env.example](.env.example)을 참고하세요.
+모든 경로와 보안 옵션은 환경 변수 또는 저장소 루트의 `.env` 파일(자동 로드, 기존 OS 환경 변수 우선)로 재정의할 수 있으며, 미설정 시 안전한 기본값을 사용합니다. 상세 목록은 [.env.example](.env.example)을 참고하세요.
 
 | 변수 | 설명 | 기본값 |
 | --- | --- | --- |
 | `STRATUM_VAULT` | 마크다운 위키 볼트 경로 | `~/stratum-vault` |
-| `STRATUM_PYTHON` | Electron이 실행할 Python 경로 | `.venv` 자동 탐색 후 `python`/`python3` |
-| `STRATUM_APP_DATA_DIR` | 복구·제안·채팅·자동화 상태 저장 경로 | `%LOCALAPPDATA%/stratum` (또는 `~/.local/share/stratum`) |
+| `STRATUM_PYTHON` | Electron 및 npm 스크립트가 실행할 Python 경로 | `.venv` 자동 탐색 후 `python`/`python3` |
+| `STRATUM_APP_DATA_DIR` | 복구·제안·채팅·자동화 상태 저장 경로 | `%LOCALAPPDATA%/stratum` (Windows) / `~/.local/share/stratum` (macOS/Linux) |
+| `STRATUM_TOKEN` | HTTP/SSE API용 UI 마스터 인증 토큰 | Electron 자동 생성 / Standalone 무작위 생성 |
+| `STRATUM_AGENT_TOKEN` | MCP·에이전트 전용 제한 스코프 토큰(`runtime.json`) | Electron 자동 생성 / Standalone 무작위 생성 |
+| `STRATUM_ALLOW_NO_AUTH` | `1` 설정 시 Standalone 로컬 개발 전용 무인증 허용 (Electron은 항상 `0` 강제) | `0` |
+| `STRATUM_ALLOWED_ORIGINS` | 추가 허용 CORS Origin 목록(쉼표 구분) | 빈 값 (로컬 기본 Origin만 허용) |
 | `STRATUM_INBOX_DIR` | 자동화 워커가 감시할 `inbox` 폴더 | `<APP_DATA_DIR>/inbox` |
 | `STRATUM_HANDOFF_DIR` | 핸드오프 칸반 카드 폴더 | `<APP_DATA_DIR>/handoff` |
 | `STRATUM_PROPOSALS_BACKUP_DIR` | 변경 제안 감사 백업 미러 경로 | `<APP_DATA_DIR>/audit/proposals` |
-| `STRATUM_LOG_DIR` | (선택) 외부 RAG/MCP 브리지(`rag_engine.py`, `stratum_bridge.py`) 경로 | `~/.stratum/rag` |
+| `STRATUM_LOG_DIR` | (선택) 외부 로컬 RAG(`rag_engine.py`) 경로 | `~/.stratum/rag` |
 | `STRATUM_USE_RAG` | `1` 설정 시 외부 로컬 RAG DB 연동 활성화 | `0` |
 | `STRATUM_AUTOMATION_WORKER` | `0` 설정 시 백그라운드 자동화 워커 비활성화 | `1` |
+| `STRATUM_EXAM_CATEGORY` | `exam-analyzer` 출력 카테고리 폴더 재정의 | 자동 탐지/기본값 |
+| `STRATUM_SOFFICE_EXE` | `office-converter` LibreOffice 실행 파일 경로 | 자동 탐지 |
+| `STRATUM_DISABLE_DOTENV` | `1` 설정 시 `.env` 자동 로드 비활성화 | `0` |
 
 ---
 
 ## 아키텍처 요약
 
 ```text
-obsidian-next/
+stratum/
 ├── electron/         # Electron 메인/프리로드 프로세스, runtime.json 브리지
+├── mcp_server/       # 독립형 stdio MCP 서버(server.py) 및 브리지(stratum_bridge.py)
+├── scripts/          # 크로스플랫폼 Python 실행 러너(run-python.mjs)
 ├── src/              # React 19 + TypeScript + Vite 프론트엔드
 │   ├── api/          # client.ts (HTTP/SSE + X-Stratum-Token) / desktop.ts (IPC 경계)
 │   ├── components/   # 에디터, 3D 그래프, 칸반, 연대기, 제안 검토 모달 등
@@ -123,7 +136,7 @@ MCP 클라이언트 설정에 아래 JSON을 추가하세요:
   "mcpServers": {
     "stratum": {
       "command": "python",
-      "args": ["/path/to/obsidian-next/mcp_server/server.py"],
+      "args": ["/path/to/stratum/mcp_server/server.py"],
       "env": {
         "STRATUM_VAULT": "/path/to/your/markdown-vault"
       }
@@ -140,14 +153,14 @@ MCP 클라이언트 설정에 아래 JSON을 추가하세요:
 # 프론트엔드 단위 테스트 (Vitest)
 npm test
 
-# 백엔드 단위 테스트 (unittest)
+# 백엔드 단위 테스트 (unittest — .venv / python / python3 자동 탐지)
 npm run test:server
 
 # 전체 타입체크 및 빌드 (TypeScript + Vite + Electron)
 npm run build
 ```
 
-외부 MCP 브리지(`stratum_bridge.py`)가 없는 일반 환경에서는 관련 브리지 테스트(`test_handoff.py`, `test_stratum_bridge.py`)가 자동으로 스킵됩니다.
+`mcp_server/stratum_bridge.py`는 저장소에 기본 내장되어 있으며, `npm run test:server` 실행 시 로컬 `.env` 오염을 막기 위해 `STRATUM_DISABLE_DOTENV=1`이 자동으로 적용됩니다.
 
 ---
 

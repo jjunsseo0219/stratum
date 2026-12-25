@@ -132,7 +132,7 @@ def _mirror_proposal_backup(fp: Path, raw_json: str) -> None:
 HANDOFF_BOXES = ("from-gemini", "from-pickle", "done")
 HANDOFF_ASSIGNEES = ("에이전트 B", "에이전트 A", "사용자")
 HANDOFF_STATUSES = ("대기", "에이전트 B 진행 중", "에이전트 A 진행 중", "확인 필요", "완료")
-HANDOFF_AREAS = ("틈 포털", "로컬 위키", "학교·자치회", "일상·자동화", "기타")
+HANDOFF_AREAS = ("일반", "문서·위키", "프로젝트", "자동화", "기타")
 HANDOFF_PRIORITIES = ("높음", "보통", "낮음")
 
 
@@ -671,6 +671,11 @@ def _pick_valid(val: Any, allowed: tuple[str, ...], default: str) -> str:
     return s if s in allowed else default
 
 
+def _normalize_area(val: Any, default: str = "문서·위키") -> str:
+    s = str(val or "").strip()
+    return s[:40] if s else default
+
+
 def _yaml_scalar(val: str) -> str:
     return json.dumps(str(val or ""), ensure_ascii=False)
 
@@ -734,7 +739,7 @@ def _parse_handoff_md(fp: Path, box: str) -> dict[str, Any]:
         "title": _g("작업", "title", fp.stem),
         "assignee": _pick_valid(_g("담당", "assignee", "에이전트 B"), HANDOFF_ASSIGNEES, "에이전트 B"),
         "status": _pick_valid(_g("상태", "status", "대기"), HANDOFF_STATUSES, "대기"),
-        "area": _pick_valid(_g("영역", "area", "로컬 위키"), HANDOFF_AREAS, "로컬 위키"),
+        "area": _normalize_area(_g("영역", "area", "문서·위키"), "문서·위키"),
         "priority": _pick_valid(_g("우선순위", "priority", "보통"), HANDOFF_PRIORITIES, "보통"),
         "summary": _g("요약", "summary", ""),
         "link": _g("관련 링크", "link", ""),
@@ -772,7 +777,7 @@ def handoff_create(
     title: str,
     assignee: str = "에이전트 B",
     status: str = "대기",
-    area: str = "로컬 위키",
+    area: str = "문서·위키",
     priority: str = "보통",
     summary: str = "",
     link: str = "",
@@ -815,7 +820,7 @@ def handoff_create(
         "title": clean_title,
         "assignee": _pick_valid(assignee, HANDOFF_ASSIGNEES, "에이전트 B"),
         "status": norm_status,
-        "area": _pick_valid(area, HANDOFF_AREAS, "로컬 위키"),
+        "area": _normalize_area(area, "문서·위키"),
         "priority": _pick_valid(priority, HANDOFF_PRIORITIES, "보통"),
         "summary": (summary or "").strip(),
         "link": (link or "").strip(),
@@ -909,7 +914,7 @@ def handoff_update(
         "title": title.strip() if title else existing["title"],
         "assignee": _pick_valid(assignee or existing["assignee"], HANDOFF_ASSIGNEES, existing["assignee"]),
         "status": next_status,
-        "area": _pick_valid(area or existing["area"], HANDOFF_AREAS, existing["area"]),
+        "area": _normalize_area(area, existing["area"]),
         "priority": _pick_valid(priority or existing["priority"], HANDOFF_PRIORITIES, existing["priority"]),
         "summary": summary.strip() if summary else existing["summary"],
         "link": link.strip() if link else existing["link"],

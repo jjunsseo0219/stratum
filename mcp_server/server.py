@@ -160,7 +160,7 @@ def handoff_create(
     title: str,
     assignee: str = "에이전트 B",
     status: str = "대기",
-    area: str = "로컬 위키",
+    area: str = "문서·위키",
     priority: str = "보통",
     summary: str = "",
     link: str = "",

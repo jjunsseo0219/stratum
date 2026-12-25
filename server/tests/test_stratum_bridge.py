@@ -222,13 +222,13 @@ class TestStratumBridge(unittest.TestCase):
             title="에이전트 B 요청 작업",
             assignee="에이전트 A",
             status="대기",
-            area="로컬 위키",
+            area="문서·위키",
         )
         stratum_bridge.handoff_create(
             title="사용자 확인 작업",
             assignee="사용자",
             status="확인 필요",
-            area="틈 포털",
+            area="프로젝트",
         )
         gm = stratum_bridge.handoff_list(assignee="에이전트 A", status="대기")
         self.assertTrue(gm["ok"])

@@ -55,7 +55,7 @@ python -m venv .venv
 # source .venv/bin/activate
 pip install -r requirements.txt
 
-# 3. Optional environment configuration (works with safe defaults out of the box)
+# 3. Optional environment configuration (`.env` is auto-loaded at startup)
 cp .env.example .env
 
 # 4. Build and launch Stratum (Electron)
@@ -67,9 +67,13 @@ npm run dev
 
 You can also run backend and web frontend separately:
 
+> **Security notice (local-only):** The backend generates a random `STRATUM_TOKEN` by default. To connect directly from `dev:web` without Electron, set `STRATUM_ALLOW_NO_AUTH=1` **only in trusted local development**. (Electron always overrides this to `0` and enforces token auth.)
+
 ```bash
-# Terminal 1
-npm run dev:server
+# Terminal 1 (macOS / Linux)
+STRATUM_ALLOW_NO_AUTH=1 npm run dev:server
+# Terminal 1 (Windows PowerShell)
+# $env:STRATUM_ALLOW_NO_AUTH="1"; npm run dev:server
 
 # Terminal 2
 npm run dev:web
@@ -79,27 +83,36 @@ npm run dev:web
 
 ## Environment Variables
 
-All paths can be overridden via environment variables. See [.env.example](.env.example) for the full list.
+All paths and security settings can be overridden via OS environment variables or a `.env` file in the repository root (auto-loaded at startup; OS environment variables always take precedence). See [.env.example](.env.example) for the full list.
 
 | Variable | Description | Default |
 | --- | --- | --- |
 | `STRATUM_VAULT` | Path to your Markdown vault | `~/stratum-vault` |
-| `STRATUM_PYTHON` | Python executable used by Electron | Auto-detected `.venv`, then `python`/`python3` |
-| `STRATUM_APP_DATA_DIR` | Recovery, proposals, chat, and automation logs | `%LOCALAPPDATA%/stratum` (or `~/.local/share/stratum`) |
+| `STRATUM_PYTHON` | Python executable used by Electron and npm scripts | Auto-detected `.venv`, then `python`/`python3` |
+| `STRATUM_APP_DATA_DIR` | Recovery, proposals, chat, and automation logs | `%LOCALAPPDATA%/stratum` (Windows) / `~/.local/share/stratum` (macOS/Linux) |
+| `STRATUM_TOKEN` | UI master auth token for HTTP/SSE API | Auto-generated (Electron / standalone) |
+| `STRATUM_AGENT_TOKEN` | Restricted agent/MCP token written to `runtime.json` | Auto-generated (Electron / standalone) |
+| `STRATUM_ALLOW_NO_AUTH` | Set to `1` for local standalone web dev only (always `0` in Electron) | `0` |
+| `STRATUM_ALLOWED_ORIGINS` | Comma-separated extra allowed CORS origins | Empty (localhost defaults only) |
 | `STRATUM_INBOX_DIR` | Watched `inbox` directory for automation | `<APP_DATA_DIR>/inbox` |
 | `STRATUM_HANDOFF_DIR` | Handoff Kanban card directory | `<APP_DATA_DIR>/handoff` |
 | `STRATUM_PROPOSALS_BACKUP_DIR` | Audit backup mirror for `proposals/*.json` | `<APP_DATA_DIR>/audit/proposals` |
-| `STRATUM_LOG_DIR` | Optional external RAG/MCP bridge directory | `~/.stratum/rag` |
+| `STRATUM_LOG_DIR` | Optional external local RAG (`rag_engine.py`) directory | `~/.stratum/rag` |
 | `STRATUM_USE_RAG` | Set to `1` to enable external local RAG DB | `0` |
 | `STRATUM_AUTOMATION_WORKER` | Set to `0` to disable background worker | `1` |
+| `STRATUM_EXAM_CATEGORY` | Override output category folder for `exam-analyzer` | Auto-detected / default |
+| `STRATUM_SOFFICE_EXE` | Override LibreOffice executable path for `office-converter` | Auto-detected |
+| `STRATUM_DISABLE_DOTENV` | Set to `1` to disable automatic `.env` loading | `0` |
 
 ---
 
 ## Project Structure
 
 ```text
-obsidian-next/
+stratum/
 ├── electron/         # Electron main/preload process & runtime.json bridge
+├── mcp_server/       # Bundled stdio MCP server (server.py) & bridge (stratum_bridge.py)
+├── scripts/          # Cross-platform Python runner (run-python.mjs)
 ├── src/              # React 19 + TypeScript + Vite frontend
 │   ├── api/          # client.ts (HTTP/SSE + X-Stratum-Token) / desktop.ts (IPC boundary)
 │   ├── components/   # Editor, 3D Graph, Kanban, Chronicle, Proposal Review Modal
@@ -124,7 +137,7 @@ Add this to your MCP client config:
   "mcpServers": {
     "stratum": {
       "command": "python",
-      "args": ["/path/to/obsidian-next/mcp_server/server.py"],
+      "args": ["/path/to/stratum/mcp_server/server.py"],
       "env": {
         "STRATUM_VAULT": "/path/to/your/markdown-vault"
       }
@@ -141,14 +154,14 @@ Add this to your MCP client config:
 # Frontend unit tests (Vitest)
 npm test
 
-# Backend unit tests (unittest)
+# Backend unit tests (unittest — auto-detects .venv / python / python3)
 npm run test:server
 
 # Type-check + production build (TypeScript + Vite + Electron)
 npm run build
 ```
 
-Bridge tests (`test_handoff.py`, `test_stratum_bridge.py`) are automatically skipped when an optional external `stratum_bridge.py` (`STRATUM_LOG_DIR`) is not present.
+`mcp_server/stratum_bridge.py` is bundled in this repository, and `npm run test:server` sets `STRATUM_DISABLE_DOTENV=1` so local `.env` files do not leak into automated tests.
 
 ---
 

@@ -1,6 +1,6 @@
 # Stratum Phase 0 아키텍처 경계선 및 계약 명세
 
-> 구 `obsidian-next` 폴더명은 유지하되, 내부 식별자·UI·IPC·앱데이터 경로를 **Stratum**으로 통일했습니다.
+> 내부 식별자·UI·IPC·앱데이터 경로를 **Stratum**으로 통일했습니다.
 
 Phase 0는 이후 Phase 1(`chat-gemini-cli` · `exam-analyzer` · 통합 MCP) 및 Phase 4(`Tauri 2` + `Rust axum` 전환)를
 안전하게 얹기 위한 **5가지 단일 경계선**을 코드와 자동화 테스트로 고정합니다.
@@ -29,11 +29,14 @@ Electron 메인 프로세스가 백엔드 준비 직후 아래 파일을 원자�
   "pid": 12345,
   "backend_pid": 23456,
   "base_url": "http://127.0.0.1:18765",
-  "token": "<hex-token>",
+  "token": "<agent-hex-token>",
+  "token_scope": "agent",
   "vault_root": "C:\\Users\\you\\stratum-vault",
   "started_at": "2026-12-23T16:55:00.000Z"
 }
 ```
+
+- **보안 경계**: `runtime.json`에는 제한된 권한의 `STRATUM_AGENT_TOKEN`(`token_scope: "agent"`)만 기록되며, UI 마스터 토큰(`STRATUM_TOKEN`)은 절대 파일에 쓰지 않습니다. 파일 생성 시 소유자 전용 권한(POSIX `0600`)을 적용합니다.
 
 - **Graceful Fallback**: `runtime.json`이 없거나 연결이 거부되면 통합 MCP는 기존 기억 도구(`search_wiki`, `read_wiki_note`, `upsert_wiki_note`)를 그대로 수행합니다.
 - **화면 열기 요청**: `POST /api/ui/open-note` (`{ "path": "...", "line": 42, "split": "row" }`) → SSE 이벤트 `open_note_requested` 브로드캐스트.
