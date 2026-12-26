@@ -56,7 +56,7 @@ def _is_trusted_origin(origin: str) -> bool:
 
 vault_service = VaultService()
 rag_bridge = RagBridge(vault_service)
-graph_bridge = GraphBridge(vault_service)
+graph_bridge = GraphBridge(vault_service, search_index=rag_bridge.search_index)
 plugin_loader = PluginLoader()
 proposal_store = ProposalStore(vault_service)
 inbox_service = InboxService(plugin_loader=plugin_loader)
@@ -250,8 +250,16 @@ async def api_note_read(request: Request) -> Response:
     if (denied := _check_auth(request, allow_agent=True)) is not None:
         return denied
     rel = request.query_params.get("path", "")
+    is_preview = request.query_params.get("preview", "0") in ("1", "true", "yes")
     try:
         data = await asyncio.to_thread(vault_service.read_note, rel)
+        if not is_preview:
+            try:
+                boosted = await asyncio.to_thread(rag_bridge.search_index.hebbian.record_note_access, data["path"])
+                if boosted:
+                    graph_bridge.invalidate()
+            except Exception:
+                pass
         return JSONResponse(data)
     except FileNotFoundError as exc:
         return _err(exc, 404)
@@ -557,6 +565,30 @@ async def api_graph_local(request: Request) -> Response:
     depth = int(request.query_params.get("depth", "2") or 2)
     data = await asyncio.to_thread(graph_bridge.get_local_graph, rel, depth)
     return JSONResponse(data)
+
+
+async def api_graph_synapses(request: Request) -> Response:
+    if (denied := _check_auth(request, allow_agent=True)) is not None:
+        return denied
+    limit = int(request.query_params.get("limit", "20") or 20)
+    include_latent = request.query_params.get("include_latent", "0") in ("1", "true", "yes")
+    items = await asyncio.to_thread(
+        rag_bridge.search_index.hebbian.get_top_synapses,
+        limit,
+        include_latent=include_latent,
+    )
+    return JSONResponse({"synapses": items})
+
+
+async def api_graph_synapses_decay(request: Request) -> Response:
+    if (denied := _check_auth(request, allow_agent=False)) is not None:
+        return denied
+    try:
+        res = await asyncio.to_thread(rag_bridge.search_index.hebbian.apply_decay_sweep)
+        graph_bridge.invalidate()
+        return JSONResponse({"ok": True, **res})
+    except Exception as exc:
+        return _err(exc, 400)
 
 
 async def api_recovery_list(request: Request) -> Response:
@@ -1384,6 +1416,8 @@ routes = [
     Route("/api/properties", api_properties),
     Route("/api/graph/3d", api_graph_3d),
     Route("/api/graph/local", api_graph_local),
+    Route("/api/graph/synapses", api_graph_synapses),
+    Route("/api/graph/synapses/decay", api_graph_synapses_decay, methods=["POST"]),
     Route("/api/recovery/list", api_recovery_list),
     Route("/api/recovery/read", api_recovery_read),
     Route("/api/recovery/restore", api_recovery_restore, methods=["POST"]),

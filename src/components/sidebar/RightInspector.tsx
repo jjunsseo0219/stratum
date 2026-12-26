@@ -96,6 +96,7 @@ function LocalMiniGraph({ path }: { path: string }) {
             const s = positions[e.source];
             const t = positions[e.target];
             if (!s || !t) return null;
+            const w = typeof e.weight === 'number' ? Math.min(1, Math.max(0.15, e.weight)) : 0.35;
             return (
               <line
                 key={i}
@@ -103,8 +104,9 @@ function LocalMiniGraph({ path }: { path: string }) {
                 y1={s.y}
                 x2={t.x}
                 y2={t.y}
-                stroke={e.hop === 1 ? 'var(--color-accent-border)' : 'rgba(163,163,163,0.3)'}
-                strokeWidth={e.hop === 1 ? 1.4 : 1}
+                stroke={e.hop === 1 ? 'var(--color-accent-border)' : 'rgba(163,163,163,0.35)'}
+                strokeWidth={0.9 + w * 1.8}
+                strokeOpacity={e.hop === 1 ? 0.35 + w * 0.62 : 0.25 + w * 0.45}
               />
             );
           })}

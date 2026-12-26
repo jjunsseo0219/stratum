@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config
+from .hebbian_graph import HebbianGraphService
 from .semantic_local import (
     LocalLsaEngine,
     compute_graph_ppr,
@@ -33,7 +34,7 @@ from .semantic_local import (
 from .vault_service import VaultService, extract_summary, normalize_tags, parse_frontmatter
 
 VALID_PROVIDERS = ("fts5", "ollama", "openai-compatible")
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 DEFAULT_SEARCH_CONFIG: dict[str, Any] = {
     "provider": "fts5",
@@ -283,6 +284,7 @@ class SearchIndex:
         self._vec_cache: tuple[str, str, str, int, int, list[str], Any] | None = None
         self._lsa = LocalLsaEngine()
         self._lsa_needs_refit = False
+        self.hebbian = HebbianGraphService(vault, self)
 
     def mark_dirty(self) -> None:
         with self._lock:
@@ -325,6 +327,25 @@ class SearchIndex:
             tmp.write_text(json.dumps(normalized, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
             os.replace(tmp, cfg_file)
             return self.get_public_config(include_base_url=True)
+
+    def _create_edge_weights_table(self, conn: sqlite3.Connection) -> None:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS edge_weights (
+                src TEXT NOT NULL,
+                dst TEXT NOT NULL,
+                semantic_score REAL NOT NULL DEFAULT 0.0,
+                structural_density REAL NOT NULL DEFAULT 0.0,
+                co_access_count REAL NOT NULL DEFAULT 0.0,
+                last_activated REAL NOT NULL DEFAULT 0.0,
+                weight REAL NOT NULL DEFAULT 0.25,
+                is_explicit INTEGER NOT NULL DEFAULT 1,
+                updated_at REAL NOT NULL DEFAULT 0.0,
+                PRIMARY KEY (src, dst)
+            )
+            """
+        )
+        conn.execute("CREATE INDEX IF NOT EXISTS idx_edge_weights_weight ON edge_weights(weight DESC)")
 
     def _create_v2_schema(self, conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -403,6 +424,7 @@ class SearchIndex:
             )
             """
         )
+        self._create_edge_weights_table(conn)
         try:
             conn.execute(
                 """
@@ -445,7 +467,7 @@ class SearchIndex:
         except sqlite3.Error:
             cur_ver = 0
 
-        if cur_ver < SCHEMA_VERSION:
+        if cur_ver < 2:
             # Drop derived v1 tables and rebuild cleanly while preserving optional external note_vectors
             for drop_tbl in (
                 "notes_fts",
@@ -455,6 +477,7 @@ class SearchIndex:
                 "term_aliases",
                 "section_lsa",
                 "lsa_model_meta",
+                "edge_weights",
             ):
                 try:
                     conn.execute(f"DROP TABLE IF EXISTS {drop_tbl}")
@@ -466,6 +489,19 @@ class SearchIndex:
             self._lsa_needs_refit = True
             self._lsa.clear_cache()
             self._vec_cache = None
+            self.hebbian.clear_cache()
+        elif cur_ver < SCHEMA_VERSION:
+            # Non-destructive v2 -> v3 migration: add edge_weights preserving all existing tables & vectors
+            self._create_edge_weights_table(conn)
+            existing_tables = {
+                str(r[0])
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            self._has_fts5 = "notes_fts" in existing_tables
+            self._has_trigram = "notes_fts_trigram" in existing_tables
+            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            conn.commit()
+            self.hebbian.clear_cache()
         else:
             existing_tables = {
                 str(r[0])
@@ -473,6 +509,9 @@ class SearchIndex:
             }
             self._has_fts5 = "notes_fts" in existing_tables
             self._has_trigram = "notes_fts_trigram" in existing_tables
+            if "edge_weights" not in existing_tables:
+                self._create_edge_weights_table(conn)
+                conn.commit()
             if "note_sections" not in existing_tables or "term_aliases" not in existing_tables or "section_lsa" not in existing_tables:
                 self._create_v2_schema(conn)
                 conn.commit()
@@ -658,6 +697,11 @@ class SearchIndex:
                         self._lsa_needs_refit = False
                 elif removed > 0:
                     self._lsa.clear_cache()
+
+                try:
+                    self.hebbian.sync_explicit_edges(conn)
+                except Exception:
+                    pass
 
                 conn.commit()
                 self._dirty = False
@@ -1496,12 +1540,15 @@ class SearchIndex:
                     try:
                         self.vault.ensure_link_index()
                         seed_scores = {rel: sc for rel, sc in base_ordered[:8]}
+                        syn_map = self.hebbian.get_edge_weights_map(conn, explicit_only=True)
+                        ew = {k: float(v["weight"]) for k, v in syn_map.items()} if syn_map else None
                         ppr_hits, bridge_by_target = compute_graph_ppr(
                             seed_scores,
                             self.vault.get_outbound_map(),
                             self.vault.get_inbound_map(),
                             self.vault.get_note_meta_map(),
                             allowed_paths=allowed_paths,
+                            edge_weights=ew,
                             alpha=0.55,
                             iterations=4,
                             max_seeds=8,

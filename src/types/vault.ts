@@ -266,7 +266,14 @@ export interface Graph3DData {
   docs: GraphDoc[];
   version_nodes: GraphVersionNode[];
   thread_edges: { source: string; target: string; doc_id: string }[];
-  doc_links: { source_doc: string; target_doc: string }[];
+  doc_links: {
+    source_doc: string;
+    target_doc: string;
+    weight?: number;
+    semantic_score?: number;
+    structural_density?: number;
+    co_access_count?: number;
+  }[];
   unresolved_nodes: { id: string; label: string }[];
   unresolved_links: { source_doc: string; target_unresolved: string }[];
   tag_nodes: { id: string; label: string; tag: string; count: number }[];
@@ -276,7 +283,22 @@ export interface Graph3DData {
 export interface LocalGraphData {
   center: string;
   nodes: { id: string; title: string; stem: string; category: string; color: string; hop: number }[];
-  edges: { source: string; target: string; hop: number }[];
+  edges: { source: string; target: string; hop: number; weight?: number }[];
+}
+
+export interface SynapseItem {
+  src: string;
+  src_title: string;
+  src_category: string;
+  dst: string;
+  dst_title: string;
+  dst_category: string;
+  weight: number;
+  semantic_score: number;
+  structural_density: number;
+  co_access_count: number;
+  last_activated: number;
+  is_explicit: boolean;
 }
 
 export interface RecoverySnapshotMeta {

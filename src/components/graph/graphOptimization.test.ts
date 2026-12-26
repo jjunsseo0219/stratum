@@ -97,11 +97,16 @@ describe('graphShaders (GLSL impostors & GPU Bezier arcs)', () => {
 
     const arcs = createGpuBezierArcs(80, 12, 0.5);
     expect(arcs.geometry.instanceCount).toBe(80);
-    expect(arcs.geometry.getAttribute('aT').count).toBe(24);
+    expect(arcs.geometry.getAttribute('aT').count).toBe(26);
+    expect(arcs.geometry.getAttribute('aSide').count).toBe(26);
+    expect(arcs.geometry.getIndex()?.count).toBe(72); // 12 segments * 6 indices
     expect(arcs.startArr.length).toBe(80 * 3);
     expect(arcs.endArr.length).toBe(80 * 3);
     expect(arcs.colorArr.length).toBe(80 * 4);
+    expect(arcs.widthArr.length).toBe(80);
     expect(arcs.material.uniforms.uDepthBlend.value).toBe(0.5);
+    expect(arcs.material.uniforms.uResolution).toBeDefined();
+    expect(arcs.material.uniforms.uPixelRatio).toBeDefined();
     expect(arcs.lines.frustumCulled).toBe(false);
     arcs.geometry.dispose();
     arcs.material.dispose();

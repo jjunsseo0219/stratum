@@ -27,7 +27,7 @@ export function PagePreviewPopover() {
     }
     let alive = true;
     api
-      .readNote(match.path)
+      .readNote(match.path, { preview: true })
       .then((d) => {
         if (alive) setNote(d);
       })

@@ -504,7 +504,31 @@ class RagBridge:
                     }
                     break
 
-        # 2. Fill remaining slots with embedding/tag related unlinked notes
+        # 2. Latent Hebbian co-accessed notes (frequently opened together without explicit wikilink)
+        if len(suggestions) < top_k and norm_rel in meta_map:
+            try:
+                latent = self.search_index.hebbian.get_latent_co_accessed(norm_rel, min_co_access=2.0, top_k=3)
+            except Exception:
+                latent = []
+            for item in latent:
+                p = item["path"]
+                if p in already_linked or p in suggestions or p not in meta_map or meta_map[p]["is_meta"]:
+                    continue
+                om = meta_map[p]
+                suggestions[p] = {
+                    "path": p,
+                    "stem": om["stem"],
+                    "title": om["title"],
+                    "category": om["category"],
+                    "color": om["color"],
+                    "reason": f"자주 함께 열람 ({item['co_access_count']:.0f}회)",
+                    "score": round(min(0.92, 0.65 + float(item["weight"]) * 0.25), 3),
+                    "insert_text": f"[[{om['stem']}]]",
+                }
+                if len(suggestions) >= top_k:
+                    break
+
+        # 3. Fill remaining slots with embedding/tag related unlinked notes
         if len(suggestions) < top_k and norm_rel in meta_map:
             rel_data = self.get_related_notes(norm_rel, top_k=top_k + 6)
             for item in rel_data["items"]:

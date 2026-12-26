@@ -245,6 +245,14 @@ class ChatService:
 
         scope = ChatContextScope.from_dict(scope_raw or {})
         chunks, citations = await asyncio.to_thread(self.rag_adapter.retrieve_context, clean_prompt, scope)
+        if len(citations) >= 2:
+            try:
+                await asyncio.to_thread(
+                    self.rag_bridge.search_index.hebbian.record_co_citation,
+                    [c.path for c in citations],
+                )
+            except Exception:
+                pass
         health = await asyncio.to_thread(backend.health)
         mode = str(health.get("mode") or "rag-fallback")
 

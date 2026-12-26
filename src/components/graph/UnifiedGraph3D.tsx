@@ -65,6 +65,7 @@ interface SavedGraphSettings {
   hideUnresolved?: boolean;
   showLabels?: boolean;
   showMetaNodes?: boolean;
+  showSynapseWeights?: boolean;
   centerStrength?: number;
   repelStrength?: number;
   linkStrength?: number;
@@ -89,6 +90,7 @@ function loadSavedGraphSettings(): SavedGraphSettings {
     if (typeof o.hideUnresolved === 'boolean') out.hideUnresolved = o.hideUnresolved;
     if (typeof o.showLabels === 'boolean') out.showLabels = o.showLabels;
     if (typeof o.showMetaNodes === 'boolean') out.showMetaNodes = o.showMetaNodes;
+    if (typeof o.showSynapseWeights === 'boolean') out.showSynapseWeights = o.showSynapseWeights;
     if (typeof o.centerStrength === 'number' && Number.isFinite(o.centerStrength)) out.centerStrength = o.centerStrength;
     if (typeof o.repelStrength === 'number' && Number.isFinite(o.repelStrength)) out.repelStrength = o.repelStrength;
     if (typeof o.linkStrength === 'number' && Number.isFinite(o.linkStrength)) out.linkStrength = o.linkStrength;
@@ -141,6 +143,7 @@ export function UnifiedGraph3D() {
   const [hideUnresolved, setHideUnresolved] = useState(initialSettings.hideUnresolved ?? config?.graph.hideUnresolved ?? true);
   const [showLabels, setShowLabels] = useState(initialSettings.showLabels ?? false);
   const [showMetaNodes, setShowMetaNodes] = useState(initialSettings.showMetaNodes ?? false);
+  const [showSynapseWeights, setShowSynapseWeights] = useState(initialSettings.showSynapseWeights ?? true);
 
   // Physics sliders
   const [centerStrength, setCenterStrength] = useState(initialSettings.centerStrength ?? config?.graph.centerStrength ?? 0.5);
@@ -158,6 +161,7 @@ export function UnifiedGraph3D() {
         hideUnresolved,
         showLabels,
         showMetaNodes,
+        showSynapseWeights,
         centerStrength,
         repelStrength,
         linkStrength,
@@ -178,6 +182,7 @@ export function UnifiedGraph3D() {
     hideUnresolved,
     showLabels,
     showMetaNodes,
+    showSynapseWeights,
     centerStrength,
     repelStrength,
     linkStrength,
@@ -206,7 +211,7 @@ export function UnifiedGraph3D() {
     let alive = true;
     setSelectedPreview(null);
     api
-      .readNote(selectedDocId)
+      .readNote(selectedDocId, { preview: true })
       .then((d) => {
         if (alive) setSelectedPreview(d.body.slice(0, 2200));
       })
@@ -241,6 +246,7 @@ export function UnifiedGraph3D() {
     hideUnresolved: true,
     showLabels: false,
     showMetaNodes: false,
+    showSynapseWeights: true,
     showAllDates: true,
     dateIdx: 0,
     selectedDocId: null as string | null,
@@ -258,6 +264,7 @@ export function UnifiedGraph3D() {
   stateRef.current.hideUnresolved = hideUnresolved;
   stateRef.current.showLabels = showLabels;
   stateRef.current.showMetaNodes = showMetaNodes;
+  stateRef.current.showSynapseWeights = showSynapseWeights;
   stateRef.current.showAllDates = showAllDates;
   stateRef.current.dateIdx = dateIdx;
   stateRef.current.selectedDocId = selectedDocId;
@@ -288,6 +295,7 @@ export function UnifiedGraph3D() {
     hideUnresolved,
     showLabels,
     showMetaNodes,
+    showSynapseWeights,
     showAllDates,
     dateIdx,
     selectedDocId,
@@ -542,24 +550,40 @@ export function UnifiedGraph3D() {
     const workerLinks: WorkerLinkInit[] = [];
     const docLinkSrcIdx: number[] = [];
     const docLinkDstIdx: number[] = [];
+    const docLinkWeightsList: number[] = [];
     for (let i = 0; i < data.doc_links.length; i++) {
       const dl = data.doc_links[i];
       const si = docIdxById.get(dl.source_doc);
       const di = docIdxById.get(dl.target_doc);
       if (si === undefined || di === undefined) continue;
+      const w = typeof dl.weight === 'number' && Number.isFinite(dl.weight) ? Math.min(1, Math.max(0.15, dl.weight)) : 0.35;
       docLinkSrcIdx.push(si);
       docLinkDstIdx.push(di);
+      docLinkWeightsList.push(w);
       docNeighborsIdx[si].push(di);
       docNeighborsIdx[di].push(si);
       workerLinks.push({
         sourceIdx: si,
         targetIdx: di,
-        weight: 1.0,
+        weight: w,
         kind: 'doc',
         touchesMeta: metaBodyFlags[si] === 1 || metaBodyFlags[di] === 1,
       });
     }
     const numDocLinks = docLinkSrcIdx.length;
+    const docLinkWeights = new Float32Array(docLinkWeightsList);
+    let edgeWeightMin = 1.0;
+    let edgeWeightMax = 0.0;
+    for (let i = 0; i < numDocLinks; i++) {
+      const w = docLinkWeights[i];
+      if (w < edgeWeightMin) edgeWeightMin = w;
+      if (w > edgeWeightMax) edgeWeightMax = w;
+    }
+    const hasWeightSpread = numDocLinks > 1 && edgeWeightMax - edgeWeightMin >= 0.04;
+    const edgeWeightSpan = hasWeightSpread ? edgeWeightMax - edgeWeightMin : 0.85;
+    if (!hasWeightSpread) {
+      edgeWeightMin = 0.15;
+    }
 
     const tagLinkSrcDocIdx: number[] = [];
     const tagLinkTagBodyIdx: number[] = [];
@@ -629,6 +653,9 @@ export function UnifiedGraph3D() {
     const docImpostor = createImpostorNodesMesh(numVersions, 'sphere', initialDepthBlend, 1.0);
     const tagImpostor = createImpostorNodesMesh(numTags, 'diamond', initialDepthBlend, 1.0);
     const ghostImpostor = createImpostorNodesMesh(numGhosts, 'ring', initialDepthBlend, 0.78);
+    docImpostor.mesh.renderOrder = 2;
+    tagImpostor.mesh.renderOrder = 3;
+    ghostImpostor.mesh.renderOrder = 3;
     scene.add(docImpostor.mesh);
     scene.add(tagImpostor.mesh);
     scene.add(ghostImpostor.mesh);
@@ -652,12 +679,19 @@ export function UnifiedGraph3D() {
     ghostImpostor.scaleAttr.needsUpdate = true;
     ghostImpostor.colorAttr.needsUpdate = true;
 
+    const initDpr = renderer.getPixelRatio();
     const docArcs = createGpuBezierArcs(numDocLinks, 12, initialDepthBlend);
+    docArcs.material.uniforms.uPixelRatio.value = initDpr;
+    docArcs.material.uniforms.uResolution.value.set(width * initDpr, height * initDpr);
+    docArcs.lines.renderOrder = 1;
     scene.add(docArcs.lines);
 
-    const threadLines = createGpuThreadLines(numThreads, 0x71717a, 0.52, initialDepthBlend, true);
-    const tagLinkLines = createGpuThreadLines(numTagLinks, 0x34d399, 0.22, initialDepthBlend, false);
-    const ghostLinkLines = createGpuThreadLines(numGhostLinks, 0x52525b, 0.35, initialDepthBlend, false);
+    const threadLines = createGpuThreadLines(numThreads, 0x71717a, 0.60, initialDepthBlend, true);
+    const tagLinkLines = createGpuThreadLines(numTagLinks, 0x34d399, 0.32, initialDepthBlend, false);
+    const ghostLinkLines = createGpuThreadLines(numGhostLinks, 0x52525b, 0.42, initialDepthBlend, false);
+    threadLines.lines.renderOrder = 1;
+    tagLinkLines.lines.renderOrder = 1;
+    ghostLinkLines.lines.renderOrder = 1;
     scene.add(threadLines.lines);
     scene.add(tagLinkLines.lines);
     scene.add(ghostLinkLines.lines);
@@ -687,6 +721,7 @@ export function UnifiedGraph3D() {
     const selRing = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.8, 32), selRingMat);
     selRing.rotation.x = -Math.PI / 2;
     selRing.visible = false;
+    selRing.renderOrder = 4;
     scene.add(selRing);
 
     const activeRing = new THREE.Mesh(
@@ -695,13 +730,14 @@ export function UnifiedGraph3D() {
     );
     activeRing.rotation.x = -Math.PI / 2;
     activeRing.visible = false;
+    activeRing.renderOrder = 4;
     scene.add(activeRing);
 
     // Pre-allocated colors (re-assigned when palette changes)
     const colMain = new THREE.Color(initAccent.main);
     const colHi = new THREE.Color(initAccent.hi);
     const colDim = new THREE.Color(0x27272a);
-    const colMutedEdge = new THREE.Color(0x3f3f46);
+    const colMutedEdge = new THREE.Color(0x6c6e7e);
     const colWhite = new THREE.Color(0xffffff);
     const colActive = new THREE.Color(0x22d3ee);
     const colTemp = new THREE.Color();
@@ -718,11 +754,23 @@ export function UnifiedGraph3D() {
       if (!fallbackSim) return;
       const basePull = Math.max(0.06, params.centerStrength * 0.16);
       const linkF = fallbackSim.force('link') as d3Force.ForceLink<FallbackPhysicsBody, d3Force.SimulationLinkDatum<FallbackPhysicsBody>> | undefined;
-      linkF?.distance(Math.max(2.2, params.linkDistance * 0.022)).strength((l) => {
+      const baseDist = Math.max(2.2, params.linkDistance * 0.022);
+      linkF?.distance((l) => {
+        const edge = l as unknown as { weight: number; kind: string };
+        if (edge.kind === 'doc') {
+          const w = Math.min(1, Math.max(0.15, edge.weight));
+          return baseDist * (1.35 - 0.65 * w);
+        }
+        return baseDist;
+      }).strength((l) => {
         const edge = l as unknown as { weight: number; kind: string; touchesMeta: boolean };
         if (edge.touchesMeta && !filters.showMetaNodes) return 0;
         if (edge.kind === 'tag' && !filters.showTags) return 0;
         if (edge.kind === 'unresolved' && filters.hideUnresolved) return 0;
+        if (edge.kind === 'doc') {
+          const w = Math.min(1, Math.max(0.15, edge.weight));
+          return params.linkStrength * (0.22 + 0.65 * w);
+        }
         return params.linkStrength * 0.45 * edge.weight;
       });
       const charge = fallbackSim.force('charge') as d3Force.ForceManyBody<FallbackPhysicsBody> | undefined;
@@ -1087,6 +1135,9 @@ export function UnifiedGraph3D() {
         camera.aspect = w / h;
         camera.updateProjectionMatrix();
         renderer.setSize(w, h);
+        const dpr = renderer.getPixelRatio();
+        docArcs.material.uniforms.uPixelRatio.value = dpr;
+        docArcs.material.uniforms.uResolution.value.set(w * dpr, h * dpr);
         dirtyRef.current.labels = true;
         wakeRender();
       }
@@ -1113,6 +1164,7 @@ export function UnifiedGraph3D() {
       const accent = ACCENT_HEX_MAP[st.palette] ?? ACCENT_HEX_MAP['terra-amber'];
       colMain.setHex(accent.main);
       colHi.setHex(accent.hi);
+      colMutedEdge.setHex(st.theme === 'light' ? 0x767b89 : 0x6c6e7e);
       selRingMat.color.setHex(accent.main);
 
       const hasSearch = st.search.length > 0 || st.highlightSet.size > 0;
@@ -1217,44 +1269,65 @@ export function UnifiedGraph3D() {
       docImpostor.scaleAttr.needsUpdate = true;
       docImpostor.colorAttr.needsUpdate = true;
 
-      // Update wikilink GPU Bezier arc colors & visibility alpha
+      // Update wikilink GPU Bezier ribbon colors, alpha & pixel width (Hebbian synapse weighting)
       const aCol = docArcs.colorArr;
+      const aWidth = docArcs.widthArr;
       for (let i = 0; i < numDocLinks; i++) {
         const si = docLinkSrcIdx[i];
         const di = docLinkDstIdx[i];
         const ci = i * 4;
         if (visibleDocFlags[si] !== 1 || visibleDocFlags[di] !== 1) {
           aCol[ci + 3] = 0;
+          aWidth[i] = 0;
           continue;
         }
-        let alpha = 0.42;
+        const w = docLinkWeights[i];
+        const wNorm = THREE.MathUtils.clamp((w - edgeWeightMin) / edgeWeightSpan, 0, 1);
+        const wCurve = Math.pow(wNorm, 1.15);
+        let alpha = 0.64;
+        let widthPx = 1.15;
         if (focusDocIdx >= 0) {
           const touched = si === focusDocIdx || di === focusDocIdx;
           if (touched) {
             colTemp.copy(colHi);
-            alpha = 0.9;
+            alpha = st.showSynapseWeights ? 0.68 + 0.3 * wCurve : 0.94;
+            widthPx = st.showSynapseWeights ? 1.15 + 1.45 * wCurve : 1.75;
           } else {
-            colTemp.copy(colMutedEdge).multiplyScalar(0.32);
+            colTemp.copy(colMutedEdge).multiplyScalar(0.5);
             alpha = 0.2;
+            widthPx = 0.75;
           }
         } else if (hasSearch) {
           const touched = matchDocFlags[si] === 1 || matchDocFlags[di] === 1;
           if (touched) {
             colTemp.copy(colHi);
-            alpha = 0.9;
+            alpha = st.showSynapseWeights ? 0.68 + 0.3 * wCurve : 0.94;
+            widthPx = st.showSynapseWeights ? 1.15 + 1.45 * wCurve : 1.75;
           } else {
-            colTemp.copy(colMutedEdge).multiplyScalar(0.32);
-            alpha = 0.16;
+            colTemp.copy(colMutedEdge).multiplyScalar(0.5);
+            alpha = 0.18;
+            widthPx = 0.75;
           }
+        } else if (st.showSynapseWeights) {
+          colTemp.copy(colMutedEdge).lerp(colMain, wCurve);
+          if (wNorm > 0.42) {
+            colTemp.lerp(colHi, Math.pow((wNorm - 0.42) / 0.58, 1.1) * 0.9);
+          }
+          alpha = 0.3 + 0.68 * wCurve;
+          widthPx = 0.8 + 1.75 * wCurve;
         } else {
-          colTemp.copy(colMain).multiplyScalar(0.62);
+          colTemp.copy(colMutedEdge).lerp(colMain, 0.48);
+          alpha = 0.64;
+          widthPx = 1.15;
         }
         aCol[ci] = colTemp.r;
         aCol[ci + 1] = colTemp.g;
         aCol[ci + 2] = colTemp.b;
         aCol[ci + 3] = alpha;
+        aWidth[i] = widthPx;
       }
       docArcs.colorAttr.needsUpdate = true;
+      docArcs.widthAttr.needsUpdate = true;
 
       if (cutoffChanged) {
         dirtyRef.current.positions = true;
@@ -1771,12 +1844,16 @@ export function UnifiedGraph3D() {
 
   const selectedNeighbors = useMemo(() => {
     if (!selectedDocId || !data) return [];
-    const set = new Set<string>();
+    const weightMap = new Map<string, number>();
     for (const dl of data.doc_links) {
-      if (dl.source_doc === selectedDocId) set.add(dl.target_doc);
-      if (dl.target_doc === selectedDocId) set.add(dl.source_doc);
+      const w = typeof dl.weight === 'number' ? dl.weight : 0.35;
+      if (dl.source_doc === selectedDocId) weightMap.set(dl.target_doc, Math.max(weightMap.get(dl.target_doc) ?? 0, w));
+      if (dl.target_doc === selectedDocId) weightMap.set(dl.source_doc, Math.max(weightMap.get(dl.source_doc) ?? 0, w));
     }
-    return data.docs.filter((d) => set.has(d.doc_id));
+    return data.docs
+      .filter((d) => weightMap.has(d.doc_id))
+      .map((d) => ({ doc: d, weight: weightMap.get(d.doc_id) ?? 0.35 }))
+      .sort((a, b) => b.weight - a.weight);
   }, [selectedDocId, data]);
 
   const currentDateLabel =
@@ -1975,6 +2052,13 @@ export function UnifiedGraph3D() {
                 <input type="checkbox" checked={showLabels} onChange={(e) => setShowLabels(e.target.checked)} />
                 {tx('라벨 항상', 'Always Labels')}
               </label>
+              <label
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}
+                title={tx('의미 유사도 · 문맥 밀도 · 공동 열람(Hebbian) 가중치에 따라 링크 밝기를 강조합니다', 'Highlight links by semantic, structural, and Hebbian co-access synapse weight')}
+              >
+                <input type="checkbox" checked={showSynapseWeights} onChange={(e) => setShowSynapseWeights(e.target.checked)} />
+                {tx('시냅스 강도', 'Synapse Weights')}
+              </label>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, fontSize: 11, color: '#bcbcbc', paddingTop: 4, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
@@ -2151,7 +2235,7 @@ export function UnifiedGraph3D() {
                   {tx('연결된 노트', 'Connected Notes')} ({selectedNeighbors.length})
                 </div>
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                  {selectedNeighbors.map((nb) => (
+                  {selectedNeighbors.map(({ doc: nb, weight }) => (
                     <button
                       key={nb.doc_id}
                       className="chip accent"
@@ -2159,8 +2243,10 @@ export function UnifiedGraph3D() {
                         setSelectedDocId(nb.doc_id);
                         setSelectedVer(null);
                       }}
+                      title={tx(`시냅스 강도 ${weight.toFixed(2)}`, `Synapse weight ${weight.toFixed(2)}`)}
                     >
-                      {nb.stem}
+                      <span>{nb.stem}</span>
+                      <span style={{ opacity: 0.72, fontSize: 10 }}>{weight.toFixed(2)}</span>
                     </button>
                   ))}
                 </div>

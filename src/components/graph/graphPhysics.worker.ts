@@ -109,11 +109,22 @@ function applyForces(params: WorkerPhysicsParams, filters: WorkerFilterFlags): v
 
   const linkForce = sim.force('link') as d3Force.ForceLink<WorkerPhysicsBody, WorkerSimLink> | undefined;
   if (linkForce) {
-    linkForce.distance(Math.max(2.2, params.linkDistance * 0.022));
+    const baseDist = Math.max(2.2, params.linkDistance * 0.022);
+    linkForce.distance((l) => {
+      if (l.kind === 'doc') {
+        const w = Math.min(1, Math.max(0.15, l.weight));
+        return baseDist * (1.35 - 0.65 * w);
+      }
+      return baseDist;
+    });
     linkForce.strength((l) => {
       if (l.touchesMeta && !filters.showMetaNodes) return 0;
       if (l.kind === 'tag' && !filters.showTags) return 0;
       if (l.kind === 'unresolved' && filters.hideUnresolved) return 0;
+      if (l.kind === 'doc') {
+        const w = Math.min(1, Math.max(0.15, l.weight));
+        return params.linkStrength * (0.22 + 0.65 * w);
+      }
       return params.linkStrength * 0.45 * l.weight;
     });
   }

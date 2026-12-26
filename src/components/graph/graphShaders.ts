@@ -21,15 +21,17 @@ export interface ImpostorNodesHandle {
 }
 
 export interface GpuBezierArcsHandle {
-  lines: THREE.LineSegments<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
+  lines: THREE.Mesh<THREE.InstancedBufferGeometry, THREE.ShaderMaterial>;
   geometry: THREE.InstancedBufferGeometry;
   material: THREE.ShaderMaterial;
   startAttr: THREE.InstancedBufferAttribute;
   endAttr: THREE.InstancedBufferAttribute;
   colorAttr: THREE.InstancedBufferAttribute;
+  widthAttr: THREE.InstancedBufferAttribute;
   startArr: Float32Array;
   endArr: Float32Array;
   colorArr: Float32Array;
+  widthArr: Float32Array;
 }
 
 export interface GpuThreadLinesHandle {
@@ -183,18 +185,26 @@ export function createImpostorNodesMesh(
 
 const BEZIER_ARC_VERT = /* glsl */ `
 attribute float aT;
+attribute float aSide;
 attribute vec3 aStart;
 attribute vec3 aEnd;
 attribute vec4 aColor;
+attribute float aWidth;
 
 uniform float uDepthBlend;
+uniform vec2 uResolution;
+uniform float uPixelRatio;
 
 varying vec4 vColor;
+varying float vSide;
+varying float vEdgeFeather;
 
 void main() {
-  if (aColor.a <= 0.001) {
+  if (aColor.a <= 0.001 || aWidth <= 0.01) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vColor = vec4(0.0);
+    vSide = 0.0;
+    vEdgeFeather = 0.2;
     return;
   }
   vec3 p0 = vec3(aStart.x, aStart.y * uDepthBlend, aStart.z);
@@ -207,17 +217,47 @@ void main() {
   float t = aT;
   float inv = 1.0 - t;
   vec3 pos = inv * inv * p0 + 2.0 * inv * t * p1 + t * t * p2;
+
+  vec3 tangent = 2.0 * inv * (p1 - p0) + 2.0 * t * (p2 - p1);
+  float tanLen = length(tangent);
+  if (tanLen < 0.0001) {
+    tangent = p2 - p0;
+    tanLen = length(tangent);
+  }
+  vec3 tanDir = tanLen > 0.0001 ? tangent / tanLen : vec3(1.0, 0.0, 0.0);
+
+  vec4 clipPos = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+  vec4 clipNext = projectionMatrix * modelViewMatrix * vec4(pos + tanDir * 0.05, 1.0);
+
+  vec2 res = max(uResolution, vec2(1.0));
+  vec2 ndcPos = clipPos.xy / max(0.0001, abs(clipPos.w));
+  vec2 ndcNext = clipNext.xy / max(0.0001, abs(clipNext.w));
+  vec2 screenDir = (ndcNext - ndcPos) * res;
+  float sdLen = length(screenDir);
+  vec2 dir = sdLen > 0.0001 ? screenDir / sdLen : vec2(1.0, 0.0);
+  vec2 perp = vec2(-dir.y, dir.x);
+
+  float halfPx = (aWidth * max(uPixelRatio, 1.0)) * 0.5 + 0.55;
+  clipPos.xy += perp * aSide * (halfPx * 2.0 / res) * clipPos.w;
+
   vColor = aColor;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+  vSide = aSide;
+  vEdgeFeather = 0.55 / max(1.0, halfPx);
+  gl_Position = clipPos;
 }
 `;
 
 const BEZIER_ARC_FRAG = /* glsl */ `
 varying vec4 vColor;
+varying float vSide;
+varying float vEdgeFeather;
 
 void main() {
   if (vColor.a <= 0.001) discard;
-  gl_FragColor = vColor;
+  float aa = 1.0 - smoothstep(1.0 - vEdgeFeather * 1.15, 1.0, abs(vSide));
+  float alpha = vColor.a * aa;
+  if (alpha <= 0.004) discard;
+  gl_FragColor = vec4(vColor.rgb, alpha);
 }
 `;
 
@@ -230,20 +270,43 @@ export function createGpuBezierArcs(
   const safeSegs = Math.max(1, Math.floor(arcSegs));
   const geometry = new THREE.InstancedBufferGeometry();
 
-  // Static segment vertex positions (required by Three.js drawArraysInstanced vertex count) & t parameters
-  const dummyPos = new Float32Array(safeSegs * 2 * 3);
-  const tArr = new Float32Array(safeSegs * 2);
-  for (let i = 0; i < safeSegs; i++) {
-    tArr[i * 2] = i / safeSegs;
-    tArr[i * 2 + 1] = (i + 1) / safeSegs;
+  // Indexed screen-space ribbon strip: (safeSegs + 1) * 2 vertices, safeSegs * 2 triangles
+  const vertCount = (safeSegs + 1) * 2;
+  const dummyPos = new Float32Array(vertCount * 3);
+  const tArr = new Float32Array(vertCount);
+  const sideArr = new Float32Array(vertCount);
+  for (let i = 0; i <= safeSegs; i++) {
+    const t = i / safeSegs;
+    tArr[i * 2] = t;
+    tArr[i * 2 + 1] = t;
+    sideArr[i * 2] = -1.0;
+    sideArr[i * 2 + 1] = 1.0;
   }
+  const indices = new Uint16Array(safeSegs * 6);
+  for (let i = 0; i < safeSegs; i++) {
+    const v0 = i * 2;
+    const v1 = v0 + 1;
+    const v2 = v0 + 2;
+    const v3 = v0 + 3;
+    const io = i * 6;
+    indices[io] = v0;
+    indices[io + 1] = v1;
+    indices[io + 2] = v2;
+    indices[io + 3] = v2;
+    indices[io + 4] = v1;
+    indices[io + 5] = v3;
+  }
+  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
   geometry.setAttribute('position', new THREE.BufferAttribute(dummyPos, 3));
   geometry.setAttribute('aT', new THREE.BufferAttribute(tArr, 1));
+  geometry.setAttribute('aSide', new THREE.BufferAttribute(sideArr, 1));
 
   const alloc = Math.max(1, safeEdges);
   const startArr = new Float32Array(alloc * 3);
   const endArr = new Float32Array(alloc * 3);
   const colorArr = new Float32Array(alloc * 4);
+  const widthArr = new Float32Array(alloc);
+  widthArr.fill(1.05);
 
   const startAttr = new THREE.InstancedBufferAttribute(startArr, 3);
   startAttr.setUsage(THREE.DynamicDrawUsage);
@@ -251,10 +314,13 @@ export function createGpuBezierArcs(
   endAttr.setUsage(THREE.DynamicDrawUsage);
   const colorAttr = new THREE.InstancedBufferAttribute(colorArr, 4);
   colorAttr.setUsage(THREE.DynamicDrawUsage);
+  const widthAttr = new THREE.InstancedBufferAttribute(widthArr, 1);
+  widthAttr.setUsage(THREE.DynamicDrawUsage);
 
   geometry.setAttribute('aStart', startAttr);
   geometry.setAttribute('aEnd', endAttr);
   geometry.setAttribute('aColor', colorAttr);
+  geometry.setAttribute('aWidth', widthAttr);
   geometry.instanceCount = safeEdges;
 
   const material = new THREE.ShaderMaterial({
@@ -262,12 +328,15 @@ export function createGpuBezierArcs(
     fragmentShader: BEZIER_ARC_FRAG,
     uniforms: {
       uDepthBlend: { value: initialDepthBlend },
+      uResolution: { value: new THREE.Vector2(800, 600) },
+      uPixelRatio: { value: 1.0 },
     },
     transparent: true,
     depthWrite: false,
+    side: THREE.DoubleSide,
   });
 
-  const lines = new THREE.LineSegments(geometry, material);
+  const lines = new THREE.Mesh(geometry, material);
   lines.frustumCulled = false;
 
   return {
@@ -277,9 +346,11 @@ export function createGpuBezierArcs(
     startAttr,
     endAttr,
     colorAttr,
+    widthAttr,
     startArr,
     endArr,
     colorArr,
+    widthArr,
   };
 }
 

@@ -884,6 +884,7 @@ def compute_graph_ppr(
     meta_map: dict[str, dict[str, Any]],
     *,
     allowed_paths: set[str] | None = None,
+    edge_weights: dict[tuple[str, str], float] | None = None,
     alpha: float = 0.55,
     iterations: int = 4,
     max_seeds: int = 8,
@@ -919,19 +920,30 @@ def compute_graph_ppr(
         t: docs for t, docs in tag_to_docs.items() if 2 <= len(docs) <= max_tag_df
     }
 
+    def _synapse_mult(a: str, b: str) -> float:
+        if not edge_weights:
+            return 1.0
+        key = (a, b) if a <= b else (b, a)
+        w = edge_weights.get(key)
+        if w is None:
+            return 1.0
+        return 0.35 + 1.35 * max(0.0, min(1.0, float(w)))
+
     def _neighbors(node: str) -> list[tuple[str, float, bool]]:
         # (neighbor_rel, weight, is_wikilink)
         adj: dict[str, tuple[float, bool]] = {}
         for lk in outbound_map.get(node, []):
             dst = lk.get("resolved_path")
             if dst and dst != node and dst in meta_map and not meta_map[dst].get("is_meta"):
-                adj[dst] = (1.0, True)
+                w_out = 1.0 * _synapse_mult(node, dst)
+                adj[dst] = (w_out, True)
         for bk in inbound_map.get(node, []):
             src = bk.get("source_path")
             if src and src != node and src in meta_map and not meta_map[src].get("is_meta"):
+                w_in = 0.85 * _synapse_mult(node, src)
                 prev = adj.get(src)
-                if prev is None or prev[0] < 0.85:
-                    adj[src] = (0.85, True)
+                if prev is None or prev[0] < w_in:
+                    adj[src] = (w_in, True)
         # Rare-tag co-occurrence edges (capped per node to avoid clique explosion)
         node_tags = meta_map.get(node, {}).get("tags", []) or []
         tag_candidates: dict[str, float] = {}

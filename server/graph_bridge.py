@@ -65,12 +65,32 @@ def _date_to_ts(date_str: str) -> float:
 
 
 class GraphBridge:
-    def __init__(self, vault: VaultService) -> None:
+    def __init__(self, vault: VaultService, search_index: Any | None = None) -> None:
         self.vault = vault
+        self.search_index = search_index
         self._cache: dict[str, Any] | None = None
 
     def invalidate(self) -> None:
         self._cache = None
+
+    def _get_edge_weights(self, *, force_sync: bool = False) -> dict[tuple[str, str], dict[str, Any]]:
+        if self.search_index is None:
+            return {}
+        try:
+            hebbian = self.search_index.hebbian
+            wmap = hebbian.get_edge_weights_map(explicit_only=True)
+            if force_sync or not wmap:
+                with self.search_index._lock:
+                    conn = self.search_index._connect()
+                    try:
+                        hebbian.sync_explicit_edges(conn)
+                        conn.commit()
+                        wmap = hebbian.get_edge_weights_map(conn, explicit_only=True)
+                    finally:
+                        conn.close()
+            return wmap
+        except Exception:
+            return {}
 
     def build_3d_graph(self, rebuild: bool = False) -> dict[str, Any]:
         if self._cache is not None and not rebuild:
@@ -170,8 +190,9 @@ class GraphBridge:
         cat_centers: list[dict[str, Any]] = []
         valid_doc_ids = {d["doc_id"] for d in docs_raw}
 
-        # Build resolved doc-level wikilink edges + unresolved ghost links
-        doc_links: list[dict[str, str]] = []
+        # Build resolved doc-level wikilink edges + unresolved ghost links (with Hebbian synapse weights)
+        weight_map = self._get_edge_weights(force_sync=rebuild)
+        doc_links: list[dict[str, Any]] = []
         seen_links: set[tuple[str, str]] = set()
         unresolved_map: dict[str, str] = {}
         unresolved_links: list[dict[str, str]] = []
@@ -183,10 +204,18 @@ class GraphBridge:
             for lk in outbound_map.get(src_id, []):
                 dst_id = lk.get("resolved_path")
                 if dst_id and dst_id in valid_doc_ids and dst_id != src_id:
-                    key = tuple(sorted((src_id, dst_id)))
+                    key = (src_id, dst_id) if src_id <= dst_id else (dst_id, src_id)
                     if key not in seen_links:
                         seen_links.add(key)
-                        doc_links.append({"source_doc": src_id, "target_doc": dst_id})
+                        winfo = weight_map.get(key)
+                        doc_links.append({
+                            "source_doc": src_id,
+                            "target_doc": dst_id,
+                            "weight": round(float(winfo["weight"]), 4) if winfo else 0.35,
+                            "semantic_score": round(float(winfo["semantic_score"]), 4) if winfo else 0.0,
+                            "structural_density": round(float(winfo["structural_density"]), 4) if winfo else 0.0,
+                            "co_access_count": round(float(winfo["co_access_count"]), 2) if winfo else 0.0,
+                        })
                         degree_counter[src_id] += 1
                         degree_counter[dst_id] += 1
                 elif not dst_id and lk.get("target"):
@@ -337,6 +366,7 @@ class GraphBridge:
             return {"center": norm, "nodes": [], "edges": []}
 
         max_d = 1 if int(depth or 2) <= 1 else 2
+        weight_map = self._get_edge_weights(force_sync=False)
         levels: dict[str, int] = {norm: 0}
         frontier = [norm]
         edges: list[dict[str, Any]] = []
@@ -367,7 +397,14 @@ class GraphBridge:
                         key = (cur, nb) if direction == "out" else (nb, cur)
                         if key not in seen_edges:
                             seen_edges.add(key)
-                            edges.append({"source": key[0], "target": key[1], "hop": hop})
+                            canon = (key[0], key[1]) if key[0] <= key[1] else (key[1], key[0])
+                            winfo = weight_map.get(canon)
+                            edges.append({
+                                "source": key[0],
+                                "target": key[1],
+                                "hop": hop,
+                                "weight": round(float(winfo["weight"]), 4) if winfo else 0.35,
+                            })
             frontier = next_frontier
 
         nodes = [

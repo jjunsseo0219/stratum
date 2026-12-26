@@ -34,6 +34,7 @@ import type {
   SearchProvider,
   SearchReindexResponse,
   SearchResponse,
+  SynapseItem,
   SyncStatus,
   TagCountItem,
   TimelineDiffResponse,
@@ -175,7 +176,8 @@ export const api = {
     }>('/api/mcp/snippet'),
   config: () => req<ObsidianConfig>('/api/config'),
   tree: (includePast = false) => req<VaultTreeResponse>(`/api/vault/tree?include_past=${includePast ? '1' : '0'}`),
-  readNote: (path: string) => req<NoteDetail>(`/api/notes/read?path=${encodeURIComponent(path)}`),
+  readNote: (path: string, opts?: { preview?: boolean }) =>
+    req<NoteDetail>(`/api/notes/read?path=${encodeURIComponent(path)}${opts?.preview ? '&preview=1' : ''}`),
   saveNote: (path: string, content: string, recordRecovery = true) =>
     req<{ ok: boolean; path: string; mtime: number; mtime_str: string; size: number }>('/api/notes/save', {
       method: 'POST',
@@ -247,6 +249,15 @@ export const api = {
   graph3d: (rebuild = false) => req<Graph3DData>(`/api/graph/3d?rebuild=${rebuild ? '1' : '0'}`),
   localGraph: (path: string, depth = 2) =>
     req<LocalGraphData>(`/api/graph/local?path=${encodeURIComponent(path)}&depth=${depth}`),
+  graphSynapses: (limit = 20, includeLatent = false) =>
+    req<{ synapses: SynapseItem[] }>(
+      `/api/graph/synapses?limit=${limit}&include_latent=${includeLatent ? '1' : '0'}`
+    ),
+  decaySynapses: () =>
+    req<{ ok: boolean; updated: number; pruned: number; synced: number; total: number }>(
+      '/api/graph/synapses/decay',
+      { method: 'POST' }
+    ),
   recoveryList: (path: string) =>
     req<{ snapshots: RecoverySnapshotMeta[] }>(`/api/recovery/list?path=${encodeURIComponent(path)}`),
   recoveryRead: (id: string) => req<RecoverySnapshotFull>(`/api/recovery/read?id=${encodeURIComponent(id)}`),
