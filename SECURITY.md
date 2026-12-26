@@ -4,7 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.1.x-beta` | Yes |
+| `0.2.x-beta` | Yes |
+| `< 0.2.0-beta` | No |
 
 ## Reporting a Vulnerability
 
