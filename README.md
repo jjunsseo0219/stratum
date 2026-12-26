@@ -26,9 +26,11 @@ Stratum은 모든 상태(노트, 변경 제안, 핸드오프 카드, 채팅 로�
 - **의사결정 연대기(`Chronicle`)**: 변경 이력, `_LOG.md`, `past/*.md`, Git 커밋, `proposal_audit` 5대 소스를 모아 월별 관심사 변화와 회고 리포트를 생성합니다.
 - **번들 플러그인** (`plugins/`):
   - `chat-gemini-cli`: 인용(`[1]`)·`@` 멘션 지원 로컬 AI 채팅 패널 (`rag-fallback` 기본 내장).
+- **외부 공식 플러그인 (`stratum-plugins` 모노레포로 분리)**:
   - `exam-analyzer`: PDF 추출·그레이스케일 압축·초안 노트 생성(`확인 필요`).
   - `office-converter`: `.hwpx` / `.hwp` / `.docx` / `.pptx` / `.xlsx` / `.csv` → `.md` 변환.
   - `pickle-handoff`: 순수 마크다운 카드 기반 5컬럼 멀티 에이전트 핸드오프 칸반 보드.
+  - 설정 → **플러그인** 탭의 **플러그인 설치 (.zip)** 또는 `STRATUM_USER_PLUGINS_DIR`(`%LOCALAPPDATA%/stratum/plugins`)로 설치·제거할 수 있습니다.
 
 ---
 
@@ -126,6 +128,7 @@ npm run dev:web
 | `STRATUM_LOG_DIR` | (선택) 외부 로컬 RAG(`rag_engine.py`) 경로 | `~/.stratum/rag` |
 | `STRATUM_USE_RAG` | `1` 설정 시 외부 로컬 RAG DB 연동 활성화 | `0` |
 | `STRATUM_AUTOMATION_WORKER` | `0` 설정 시 백그라운드 자동화 워커 비활성화 | `1` |
+| `STRATUM_USER_PLUGINS_DIR` | 외부(사용자 설치) 플러그인 경로 | `<APP_DATA_DIR>/plugins` |
 | `STRATUM_EXAM_CATEGORY` | `exam-analyzer` 출력 카테고리 폴더 재정의 | 자동 탐지/기본값 |
 | `STRATUM_SOFFICE_EXE` | `office-converter` LibreOffice 실행 파일 경로 | 자동 탐지 |
 | `STRATUM_DISABLE_DOTENV` | `1` 설정 시 `.env` 자동 로드 비활성화 | `0` |

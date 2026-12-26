@@ -52,8 +52,6 @@ IGNORED_TEMP_EXTS = {
     ".tmp_stratum",
 }
 
-EXAM_ALLOWED_EXTS = (".pdf", ".png", ".jpg", ".jpeg", ".webp")
-
 _FM_RE = re.compile(r"^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)")
 
 
@@ -283,9 +281,8 @@ class AutomationService:
         plugin_loader: Any,
         proposal_store: Any,
         inbox_service: Any,
-        exam_service: Any,
-        office_service: Any,
         vault_watcher: Any,
+        plugin_runtime: Any = None,
     ) -> None:
         self.vault_service = vault_service
         self.rag_bridge = rag_bridge
@@ -293,9 +290,8 @@ class AutomationService:
         self.plugin_loader = plugin_loader
         self.proposal_store = proposal_store
         self.inbox_service = inbox_service
-        self.exam_service = exam_service
-        self.office_service = office_service
         self.vault_watcher = vault_watcher
+        self.plugin_runtime = plugin_runtime
 
         self._lock = threading.Lock()
         self._cycle_lock = asyncio.Lock()
@@ -303,12 +299,14 @@ class AutomationService:
         self._task: asyncio.Task[None] | None = None
         self._last_run_at = ""
         self._last_cycle: dict[str, Any] = {}
+        self._log_cache: tuple[str, int, int, list[dict[str, Any]], dict[str, int]] | None = None
 
     def reset_runtime_state(self) -> None:
         with self._lock:
             self._seen_files.clear()
             self._last_run_at = ""
             self._last_cycle = {}
+            self._log_cache = None
 
     def get_config(self) -> dict[str, Any]:
         cfg_file = config.AUTOMATION_CONFIG_FILE
@@ -353,6 +351,15 @@ class AutomationService:
                 log_file.parent.mkdir(parents=True, exist_ok=True)
                 with log_file.open("a", encoding="utf-8", newline="\n") as f:
                     f.write(json.dumps(ev, ensure_ascii=False) + "\n")
+                self._log_cache = None
+                try:
+                    if log_file.stat().st_size > 5 * 1024 * 1024:
+                        tail = log_file.read_text(encoding="utf-8", errors="replace").splitlines()[-2000:]
+                        tmp = log_file.with_suffix(log_file.suffix + ".tmp_stratum")
+                        tmp.write_text("\n".join(tail) + "\n", encoding="utf-8", newline="\n")
+                        os.replace(tmp, log_file)
+                except OSError:
+                    pass
         except Exception:
             pass
         return ev
@@ -369,6 +376,15 @@ class AutomationService:
         log_file = config.AUTOMATION_LOG_FILE
         if not log_file.is_file():
             return [], stats
+        try:
+            st = log_file.stat()
+            cache_key = (str(log_file), int(st.st_mtime_ns), int(st.st_size))
+        except OSError:
+            return [], stats
+        with self._lock:
+            cached = self._log_cache
+        if cached is not None and cached[:3] == cache_key:
+            return cached[3][: max(1, min(int(limit or 25), 200))], dict(cached[4])
         events: list[dict[str, Any]] = []
         try:
             lines = log_file.read_text(encoding="utf-8", errors="replace").splitlines()
@@ -389,14 +405,9 @@ class AutomationService:
                 stats[kind] += 1
             events.append(parsed)
         events.reverse()
+        with self._lock:
+            self._log_cache = (cache_key[0], cache_key[1], cache_key[2], events, dict(stats))
         return events[: max(1, min(int(limit or 25), 200))], stats
-
-    def _is_plugin_enabled(self, plugin_id: str) -> bool:
-        try:
-            p = self.plugin_loader.get_plugin(plugin_id)
-            return bool(p.get("valid") and p.get("enabled"))
-        except Exception:
-            return False
 
     def _discover_stable_files(
         self,
@@ -455,15 +466,9 @@ class AutomationService:
         count = 0
         total_added = 0
         total_removed = 0
-        proposals_dir = config.PROPOSALS_DIR
-        if not proposals_dir.is_dir():
-            return 0, 0, 0
-        for fp in proposals_dir.glob("*.json"):
-            try:
-                rec = json.loads(fp.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            if rec.get("status") != "accepted" or not rec.get("auto_approved"):
+        accepted_summaries = self.proposal_store.list_proposals("accepted", include_content=False)
+        for rec in accepted_summaries:
+            if not rec.get("auto_approved"):
                 continue
             rec_path = str(rec.get("path") or "").replace("\\", "/").lstrip("/").lower()
             if rec_path != target_low:
@@ -608,154 +613,30 @@ class AutomationService:
             return result
 
         settle_sec = float(cfg["settle_sec"])
-        exams_submitted = 0
-        exams_analyzed = 0
-        exams_auto_approved = 0
-        office_submitted = 0
-        office_converted = 0
         proposals_auto_approved = 0
         proposals_held = 0
-        errors = 0
+        if self.plugin_runtime is not None:
+            plugin_counts = self.plugin_runtime.run_inbox_automation(
+                cfg,
+                force_immediate,
+                lambda target_dir, allowed_exts, s_sec=settle_sec, fi=force_immediate: self._discover_stable_files(
+                    target_dir, allowed_exts, s_sec, fi
+                ),
+                self._append_event,
+            )
+        else:
+            plugin_counts = {}
 
-        # 1) Exam inbox auto-processing
-        if cfg["auto_process_exam"] and self._is_plugin_enabled("exam-analyzer"):
-            exam_dir = config.INBOX_DIR.resolve() / "exam"
-            stable_exams = self._discover_stable_files(exam_dir, EXAM_ALLOWED_EXTS, settle_sec, force_immediate)
-            for fp in stable_exams:
-                try:
-                    sub = self.inbox_service.submit_file(str(fp), plugin_id="exam-analyzer", copy_to_inbox=False)
-                    if not sub.get("duplicate"):
-                        exams_submitted += 1
-                        self.vault_watcher.broadcast("inbox_submitted", sub["item"])
-                except Exception as exc:
-                    errors += 1
-                    self._append_event("error", str(fp.name), f"exam 등록 실패: {exc}")
+        exams_submitted = int(plugin_counts.get("exams_submitted", 0))
+        exams_analyzed = int(plugin_counts.get("exams_analyzed", 0))
+        exams_auto_approved = int(plugin_counts.get("exams_auto_approved", 0))
+        office_submitted = int(plugin_counts.get("office_submitted", 0))
+        office_converted = int(plugin_counts.get("office_converted", 0))
+        errors = int(plugin_counts.get("errors", 0))
 
-            for item in self.inbox_service.list_items("queued", "exam-analyzer"):
-                item_id = str(item.get("id") or "")
-                fname = str(item.get("filename") or item_id)
-                try:
-                    res = self.exam_service.analyze_item(
-                        item_id,
-                        allow_cli=bool(cfg.get("auto_exam_use_cli", False)),
-                    )
-                    exams_analyzed += 1
-                    updated = res["item"]
-                    note_path = str(updated.get("output_note_path") or "")
-                    pdf_path = str(updated.get("compressed_pdf_path") or "")
-                    if note_path:
-                        self.graph_bridge.invalidate()
-                        self.rag_bridge.schedule_incremental_sync(note_path)
-                        self.vault_watcher.broadcast("exam_analyzed", updated)
-                        self.vault_watcher.broadcast(
-                            "vault_changed",
-                            {"added": [p for p in (note_path, pdf_path) if p], "removed": [], "modified": []},
-                        )
-                    ev = self._append_event(
-                        "exam_analyzed",
-                        fname,
-                        note_path or "시험지 분석 완료",
-                        {"item_id": item_id},
-                    )
-                    self.vault_watcher.broadcast("automation_event", ev)
-
-                    if cfg["auto_approve_exams"]:
-                        app_res = self.exam_service.approve_item(item_id)
-                        exams_auto_approved += 1
-                        app_note = str(app_res.get("note_path") or "")
-                        if app_note:
-                            self.graph_bridge.invalidate()
-                            self.rag_bridge.schedule_incremental_sync(app_note)
-                            self.vault_watcher.broadcast(
-                                "vault_changed",
-                                {"added": [], "removed": [], "modified": [app_note]},
-                            )
-                        self.vault_watcher.broadcast("exam_updated", app_res["item"])
-                        ev_app = self._append_event(
-                            "exam_auto_approved",
-                            fname,
-                            "자동 확정 완료",
-                            {"item_id": item_id},
-                        )
-                        self.vault_watcher.broadcast("automation_event", ev_app)
-                except Exception as exc:
-                    errors += 1
-                    try:
-                        self.inbox_service.update_item(
-                            item_id,
-                            {
-                                "status": "error",
-                                "last_error": str(exc),
-                                "error_count": int(item.get("error_count") or 0) + 1,
-                            },
-                        )
-                    except Exception:
-                        pass
-                    ev_err = self._append_event("error", fname, f"시험지 분석 실패: {exc}", {"item_id": item_id})
-                    self.vault_watcher.broadcast("automation_event", ev_err)
-
-        # 2) Office inbox auto-processing
-        if cfg["auto_process_office"] and self._is_plugin_enabled("office-converter"):
-            office_dir = config.INBOX_DIR.resolve() / "office"
-            allowed_office = tuple(self.office_service.supported_extensions())
-            stable_office = self._discover_stable_files(office_dir, allowed_office, settle_sec, force_immediate)
-            for fp in stable_office:
-                try:
-                    sub = self.inbox_service.submit_file(str(fp), plugin_id="office-converter", copy_to_inbox=False)
-                    if not sub.get("duplicate"):
-                        office_submitted += 1
-                        self.vault_watcher.broadcast("inbox_submitted", sub["item"])
-                except Exception as exc:
-                    errors += 1
-                    self._append_event("error", str(fp.name), f"office 등록 실패: {exc}")
-
-            for item in self.inbox_service.list_items("queued", "office-converter"):
-                item_id = str(item.get("id") or "")
-                fname = str(item.get("filename") or item_id)
-                try:
-                    res = self.office_service.convert_item(
-                        item_id,
-                        category=str(cfg["office_default_category"]),
-                        render_pdf=bool(cfg["office_render_pdf"]),
-                    )
-                    office_converted += 1
-                    updated = res["item"]
-                    note_path = str(updated.get("output_note_path") or "")
-                    pdf_path = str(updated.get("compressed_pdf_path") or "")
-                    if note_path:
-                        self.graph_bridge.invalidate()
-                        self.rag_bridge.schedule_incremental_sync(note_path)
-                        self.vault_watcher.broadcast("office_converted", updated)
-                        self.vault_watcher.broadcast(
-                            "vault_changed",
-                            {"added": [p for p in (note_path, pdf_path) if p], "removed": [], "modified": []},
-                        )
-                    ev = self._append_event(
-                        "office_converted",
-                        fname,
-                        note_path or "문서 변환 완료",
-                        {"item_id": item_id},
-                    )
-                    self.vault_watcher.broadcast("automation_event", ev)
-                except Exception as exc:
-                    errors += 1
-                    try:
-                        self.inbox_service.update_item(
-                            item_id,
-                            {
-                                "status": "error",
-                                "last_error": str(exc),
-                                "error_count": int(item.get("error_count") or 0) + 1,
-                            },
-                        )
-                    except Exception:
-                        pass
-                    ev_err = self._append_event("error", fname, f"문서 변환 실패: {exc}", {"item_id": item_id})
-                    self.vault_watcher.broadcast("automation_event", ev_err)
-
-        # 3) Sweep offline-queued pending proposals that were never evaluated
+        # Sweep offline-queued pending proposals that were never evaluated
         if cfg["auto_approve_low_risk_proposals"]:
-            pending_recs = self.proposal_store.list_proposals("pending", include_content=True)
+            pending_recs = self.proposal_store.list_proposals("pending", include_content=False)
             for rec in pending_recs:
                 if rec.get("require_review") or rec.get("risk_evaluated"):
                     continue

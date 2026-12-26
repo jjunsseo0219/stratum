@@ -1,16 +1,23 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import ReactMarkdown from 'react-markdown';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import rehypeKatex from 'rehype-katex';
-import mermaid from 'mermaid';
 import { getRawFileUrl } from '../../api/client';
 import { openExternal } from '../../api/desktop';
-import { useWorkspace } from '../../state/workspaceStore';
+import { useWorkspaceCore } from '../../state/workspaceStore';
 import { CALLOUT_META, replaceWikilinksForDisplay, resolveVaultFile } from '../../utils/markdown';
 import { isSafeImageSrc, safeUrlTransform, sanitizeMermaidSvg } from '../../utils/security';
 
-let mermaidInitialized = false;
+let lastMermaidTheme: string | null = null;
+let mermaidModulePromise: Promise<typeof import('mermaid')> | null = null;
+
+function loadMermaid() {
+  if (!mermaidModulePromise) {
+    mermaidModulePromise = import('mermaid');
+  }
+  return mermaidModulePromise;
+}
 
 function MermaidBlock({ code, theme }: { code: string; theme: 'dark' | 'light' }) {
   const id = useId().replace(/:/g, '');
@@ -20,29 +27,30 @@ function MermaidBlock({ code, theme }: { code: string; theme: 'dark' | 'light' }
 
   useEffect(() => {
     mountedRef.current = true;
-    try {
-      if (!mermaidInitialized || true) {
-        mermaid.initialize({
-          startOnLoad: false,
-          theme: theme === 'dark' ? 'dark' : 'default',
-          securityLevel: 'strict',
-        });
-        mermaidInitialized = true;
-      }
-      mermaid
-        .render(`mm_${id}_${Math.floor(Math.random() * 10000)}`, code)
-        .then((res) => {
-          if (mountedRef.current) {
-            setSvg(sanitizeMermaidSvg(res.svg));
-            setErr('');
-          }
-        })
-        .catch((e) => {
-          if (mountedRef.current) setErr(String(e));
-        });
-    } catch (e) {
-      setErr(String(e));
-    }
+    const mermaidTheme = theme === 'dark' ? 'dark' : 'default';
+    loadMermaid()
+      .then(({ default: mermaid }) => {
+        if (!mountedRef.current) return;
+        if (lastMermaidTheme !== mermaidTheme) {
+          mermaid.initialize({
+            startOnLoad: false,
+            theme: mermaidTheme,
+            securityLevel: 'strict',
+          });
+          lastMermaidTheme = mermaidTheme;
+        }
+        return mermaid
+          .render(`mm_${id}_${Math.floor(Math.random() * 10000)}`, code)
+          .then((res) => {
+            if (mountedRef.current) {
+              setSvg(sanitizeMermaidSvg(res.svg));
+              setErr('');
+            }
+          });
+      })
+      .catch((e) => {
+        if (mountedRef.current) setErr(String(e));
+      });
     return () => {
       mountedRef.current = false;
     };
@@ -59,33 +67,31 @@ function MermaidBlock({ code, theme }: { code: string; theme: 'dark' | 'light' }
 }
 
 export function MarkdownReadingView({ body }: { body: string }) {
-  const { files, openWikilink, setHoverPreview, scheduleCloseHoverPreview, theme } = useWorkspace();
+  const { files, openWikilink, setHoverPreview, scheduleCloseHoverPreview, theme } = useWorkspaceCore();
   const hoverTimer = useRef<number | null>(null);
 
   const processed = useMemo(() => replaceWikilinksForDisplay(body), [body]);
 
-  const schedulePreview = (target: string, e: React.MouseEvent) => {
-    if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
-    const x = e.clientX;
-    const y = e.clientY;
-    hoverTimer.current = window.setTimeout(() => {
-      setHoverPreview({ target, x, y });
-    }, 260);
-  };
+  const schedulePreview = useCallback(
+    (target: string, e: React.MouseEvent) => {
+      if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
+      const x = e.clientX;
+      const y = e.clientY;
+      hoverTimer.current = window.setTimeout(() => {
+        setHoverPreview({ target, x, y });
+      }, 260);
+    },
+    [setHoverPreview]
+  );
 
-  const cancelPreview = () => {
+  const cancelPreview = useCallback(() => {
     if (hoverTimer.current) window.clearTimeout(hoverTimer.current);
     scheduleCloseHoverPreview(220);
-  };
+  }, [scheduleCloseHoverPreview]);
 
-  return (
-    <div className="reading-view">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex]}
-        urlTransform={safeUrlTransform}
-        components={{
-          a({ href, children, ...rest }) {
+  const components = useMemo<Components>(
+    () => ({
+      a({ href, children, ...rest }) {
             if (href?.startsWith('wikilink:')) {
               const target = decodeURIComponent(href.slice('wikilink:'.length));
               return (
@@ -177,7 +183,17 @@ export function MarkdownReadingView({ body }: { body: string }) {
             }
             return <blockquote>{children}</blockquote>;
           },
-        }}
+        }),
+    [files, openWikilink, schedulePreview, cancelPreview, theme]
+  );
+
+  return (
+    <div className="reading-view">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex]}
+        urlTransform={safeUrlTransform}
+        components={components}
       >
         {processed}
       </ReactMarkdown>

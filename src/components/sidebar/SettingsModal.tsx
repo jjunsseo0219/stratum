@@ -1,10 +1,10 @@
-import { useEffect, useState } from 'react';
-import { Bot, Copy, FolderOpen, MessageSquare, Palette, Play, Puzzle, RefreshCw, Settings, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Bot, Copy, FolderOpen, MessageSquare, Palette, Play, Puzzle, RefreshCw, Settings, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../../api/client';
 import { isDesktopApp, openVaultFolder, pickVaultFolder } from '../../api/desktop';
 import { useI18n } from '../../i18n';
 import { useWorkspace } from '../../state/workspaceStore';
-import type { AutomationConfig, AutomationStatusResponse, ChatHealth, PaletteId, PluginManifestSummary } from '../../types/vault';
+import type { AutomationConfig, AutomationStatusResponse, ChatHealth, PaletteId, PluginManifestSummary, SearchConfigResponse, SearchProvider } from '../../types/vault';
 
 const PERM_LABELS: Record<string, { ko: string; en: string }> = {
   'vault:read': { ko: '노트 읽기', en: 'Read notes' },
@@ -41,12 +41,17 @@ export function SettingsModal() {
     setIncludePast,
     setAutomationEnabled,
     setPluginEnabledLocal,
+    refreshPlugins: refreshWorkspacePlugins,
     notify,
   } = useWorkspace();
 
   const [plugins, setPlugins] = useState<PluginManifestSummary[]>([]);
   const [pluginsDir, setPluginsDir] = useState('');
+  const [userPluginsDir, setUserPluginsDir] = useState('');
   const [pluginsLoading, setPluginsLoading] = useState(false);
+  const [installingPlugin, setInstallingPlugin] = useState(false);
+  const [uninstallingId, setUninstallingId] = useState<string | null>(null);
+  const pluginFileInputRef = useRef<HTMLInputElement | null>(null);
   const [chatHealth, setChatHealth] = useState<ChatHealth | null>(null);
   const [cliCommand, setCliCommand] = useState('');
   const [cliExtraArgs, setCliExtraArgs] = useState('');
@@ -59,6 +64,13 @@ export function SettingsModal() {
   const [checkingCli, setCheckingCli] = useState(false);
   const [changingVault, setChangingVault] = useState(false);
   const [mcpInfo, setMcpInfo] = useState<{ json: string; claude_cli: string; ai_prompt: string } | null>(null);
+  const [searchCfg, setSearchCfg] = useState<SearchConfigResponse | null>(null);
+  const [searchProvider, setSearchProvider] = useState<SearchProvider>('fts5');
+  const [searchBaseUrl, setSearchBaseUrl] = useState('http://127.0.0.1:11434');
+  const [searchModel, setSearchModel] = useState('bge-m3');
+  const [searchApiKey, setSearchApiKey] = useState('');
+  const [savingSearchCfg, setSavingSearchCfg] = useState(false);
+  const [reindexingSearch, setReindexingSearch] = useState(false);
   const desktopEnabled = isDesktopApp();
 
   useEffect(() => {
@@ -71,6 +83,7 @@ export function SettingsModal() {
         if (!active) return;
         setPlugins(res.plugins || []);
         setPluginsDir(res.plugins_dir || '');
+        setUserPluginsDir(res.user_plugins_dir || '');
       })
       .catch((err) => {
         if (!active) return;
@@ -110,6 +123,19 @@ export function SettingsModal() {
       })
       .catch(() => {
         if (active) setMcpInfo(null);
+      });
+    api
+      .searchConfig()
+      .then((sc) => {
+        if (!active) return;
+        setSearchCfg(sc);
+        setSearchProvider(sc.provider);
+        setSearchBaseUrl(sc.base_url || 'http://127.0.0.1:11434');
+        setSearchModel(sc.model || 'bge-m3');
+        setSearchApiKey('');
+      })
+      .catch(() => {
+        if (active) setSearchCfg(null);
       });
     return () => {
       active = false;
@@ -255,6 +281,54 @@ export function SettingsModal() {
     }
   };
 
+  const handleSaveSearchConfig = async () => {
+    setSavingSearchCfg(true);
+    try {
+      const patch: {
+        provider: SearchProvider;
+        base_url: string;
+        model: string;
+        api_key?: string;
+      } = {
+        provider: searchProvider,
+        base_url: searchBaseUrl.trim(),
+        model: searchModel.trim(),
+      };
+      if (searchApiKey.trim()) {
+        patch.api_key = searchApiKey.trim();
+      }
+      const updated = await api.updateSearchConfig(patch);
+      setSearchCfg(updated);
+      setSearchApiKey('');
+      notify(tx(`검색 설정 저장 완료 (${updated.provider})`, `Search settings saved (${updated.provider})`));
+    } catch (err) {
+      notify(`${tx('검색 설정 저장 실패', 'Failed to save search settings')}: ${String(err)}`, 'error');
+    } finally {
+      setSavingSearchCfg(false);
+    }
+  };
+
+  const handleReindexSearch = async () => {
+    setReindexingSearch(true);
+    try {
+      const shouldEmbed = searchProvider !== 'fts5';
+      const res = await api.reindexSearch(shouldEmbed);
+      setSearchCfg((prev) =>
+        prev ? { ...prev, stats: res.stats } : prev
+      );
+      notify(
+        tx(
+          `인덱스 재구축 완료 — 갱신 ${res.updated} · 삭제 ${res.removed}${shouldEmbed ? ` · 임베딩 ${res.embedded}` : ''}`,
+          `Index rebuilt — updated ${res.updated}, removed ${res.removed}${shouldEmbed ? `, embedded ${res.embedded}` : ''}`
+        )
+      );
+    } catch (err) {
+      notify(`${tx('인덱스 재구축 실패', 'Failed to rebuild index')}: ${String(err)}`, 'error');
+    } finally {
+      setReindexingSearch(false);
+    }
+  };
+
   if (modal !== 'settings') return null;
 
   const handleTogglePlugin = async (plugin: PluginManifestSummary, nextEnabled: boolean) => {
@@ -262,9 +336,50 @@ export function SettingsModal() {
       const res = await api.togglePlugin(plugin.id, nextEnabled);
       setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? res.plugin : p)));
       setPluginEnabledLocal(plugin.id, Boolean(res.plugin.valid && res.plugin.enabled));
+      await refreshWorkspacePlugins();
       notify(`${plugin.name} ${nextEnabled ? '활성화' : '비활성화'} 완료`);
     } catch (err) {
       notify(`플러그인 상태 변경 실패: ${String(err)}`, 'error');
+    }
+  };
+
+  const refreshPlugins = async () => {
+    const res = await api.plugins();
+    setPlugins(res.plugins || []);
+    setPluginsDir(res.plugins_dir || '');
+    setUserPluginsDir(res.user_plugins_dir || '');
+    await refreshWorkspacePlugins();
+  };
+
+  const handleInstallPluginFile = async (file: File | null) => {
+    if (!file) return;
+    setInstallingPlugin(true);
+    try {
+      const res = await api.installPluginZip(file);
+      await refreshPlugins();
+      setPluginEnabledLocal(res.plugin.id, Boolean(res.plugin.valid && res.plugin.enabled));
+      notify(tx(`플러그인 설치 완료: ${res.plugin.name}`, `Plugin installed: ${res.plugin.name}`));
+    } catch (err) {
+      notify(`${tx('플러그인 설치 실패', 'Plugin install failed')}: ${String(err)}`, 'error');
+    } finally {
+      setInstallingPlugin(false);
+      if (pluginFileInputRef.current) {
+        pluginFileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleUninstallPlugin = async (plugin: PluginManifestSummary) => {
+    setUninstallingId(plugin.id);
+    try {
+      await api.uninstallPlugin(plugin.id);
+      await refreshPlugins();
+      setPluginEnabledLocal(plugin.id, false);
+      notify(tx(`플러그인 제거 완료: ${plugin.name}`, `Plugin removed: ${plugin.name}`));
+    } catch (err) {
+      notify(`${tx('플러그인 제거 실패', 'Plugin removal failed')}: ${String(err)}`, 'error');
+    } finally {
+      setUninstallingId(null);
     }
   };
 
@@ -362,7 +477,7 @@ export function SettingsModal() {
                     </div>
                   )}
                   <div className="insp-card-sub">
-                    {tx('검색 엔진', 'Search Engine')}: {config?.use_real_rag ? tx('로컬 AI 의미 검색 (연결됨)', 'Local AI semantic search (connected)') : tx('기본 텍스트 검색 (로컬 AI 검색 미연결)', 'Basic text search (local AI search not connected)')}
+                    {tx('검색 엔진', 'Search Engine')}: {config?.use_real_rag ? tx('로컬 AI 의미 검색 (연결됨)', 'Local AI semantic search (connected)') : tx('내장 Zero-Model 의미 검색 (FTS5 + LSA + Graph)', 'Built-in Zero-Model semantic search (FTS5 + LSA + Graph)')}
                   </div>
                   <div className="insp-card-sub">
                     {tx('옵시디언 호환', 'Obsidian compat')}: {tx('인라인 제목', 'Inline title')} {config?.showInlineTitle ? 'ON' : 'OFF'} · {tx('링크 자동갱신', 'Auto-update links')} {config?.alwaysUpdateLinks ? 'ON' : 'OFF'} · {tx('`_sub` 숨김', 'Hide `_sub`')} {config?.hideSubFolders ? 'ON' : 'OFF'}
@@ -687,6 +802,92 @@ export function SettingsModal() {
 
                 <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8 }}>
+                    <div style={{ fontWeight: 600 }}>{tx('검색 · 선택형 의미 임베딩', 'Search & Optional Semantic Embeddings')}</div>
+                    <button
+                      type="button"
+                      className="ui-btn"
+                      style={{ padding: '3px 8px', fontSize: 11.5 }}
+                      disabled={reindexingSearch}
+                      onClick={() => void handleReindexSearch()}
+                    >
+                      <RefreshCw size={11} />
+                      {reindexingSearch ? tx('재구축 중...', 'Rebuilding...') : tx('인덱스 재구축', 'Rebuild Index')}
+                    </button>
+                  </div>
+                  <div className="insp-card" style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <div className="insp-card-sub">
+                      {tx(
+                        `기본은 내장 Zero-Model 4-Signal RRF(FTS5 BM25F + Trigram + Section LSA + Graph PPR)로 외부 모델(0 MB) 없이 동작합니다. 현재 인덱스: 노트 ${searchCfg?.stats.indexed_notes ?? 0}건 · LSA 섹션 ${searchCfg?.stats.lsa_sections ?? 0}건 · 임베딩 ${searchCfg?.stats.embedded_notes ?? 0}건`,
+                        `Defaults to built-in Zero-Model 4-Signal RRF (FTS5 BM25F + Trigram + Section LSA + Graph PPR) with 0 MB external models. Indexed: ${searchCfg?.stats.indexed_notes ?? 0} notes · LSA sections ${searchCfg?.stats.lsa_sections ?? 0} · Embedded: ${searchCfg?.stats.embedded_notes ?? 0}`
+                      )}
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                        <span>{tx('프로바이더', 'Provider')}</span>
+                        <select
+                          className="ui-input"
+                          value={searchProvider}
+                          onChange={(e) => setSearchProvider(e.target.value as SearchProvider)}
+                        >
+                          <option value="fts5">{tx('기본 (내장 Zero-Model: FTS5 + LSA + Graph)', 'Default (Built-in Zero-Model: FTS5 + LSA + Graph)')}</option>
+                          <option value="ollama">{tx('Ollama (로컬 오프라인)', 'Ollama (Local Offline)')}</option>
+                          <option value="openai-compatible">{tx('OpenAI 호환 API', 'OpenAI-Compatible API')}</option>
+                        </select>
+                      </label>
+                      <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                        <span>{tx('임베딩 모델', 'Embedding Model')}</span>
+                        <input
+                          className="ui-input"
+                          disabled={searchProvider === 'fts5'}
+                          placeholder={searchProvider === 'ollama' ? 'bge-m3' : 'text-embedding-3-small'}
+                          value={searchModel}
+                          onChange={(e) => setSearchModel(e.target.value)}
+                        />
+                      </label>
+                    </div>
+                    {searchProvider !== 'fts5' && (
+                      <>
+                        <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                          <span>Base URL</span>
+                          <input
+                            className="ui-input"
+                            placeholder={searchProvider === 'ollama' ? 'http://127.0.0.1:11434' : 'https://api.openai.com/v1'}
+                            value={searchBaseUrl}
+                            onChange={(e) => setSearchBaseUrl(e.target.value)}
+                          />
+                        </label>
+                        {searchProvider === 'openai-compatible' && (
+                          <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                            <span>
+                              {tx('API 키 (선택)', 'API Key (optional)')}
+                              {searchCfg?.has_api_key ? ` · ${tx('저장됨', 'saved')}` : ''}
+                            </span>
+                            <input
+                              type="password"
+                              className="ui-input"
+                              placeholder={searchCfg?.has_api_key ? tx('변경 시에만 입력', 'Enter only to replace') : 'sk-...'}
+                              value={searchApiKey}
+                              onChange={(e) => setSearchApiKey(e.target.value)}
+                            />
+                          </label>
+                        )}
+                      </>
+                    )}
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        className="ui-btn primary"
+                        disabled={savingSearchCfg}
+                        onClick={() => void handleSaveSearchConfig()}
+                      >
+                        {tx('저장', 'Save')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 14 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 8, gap: 8 }}>
                     <div style={{ fontWeight: 600 }}>{tx('외부 AI 도구 연결 (MCP 설정)', 'External AI Integration (MCP Config)')}</div>
                     <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                       {mcpInfo?.ai_prompt && (
@@ -741,13 +942,35 @@ export function SettingsModal() {
 
             {activeTab === 'plugins' && (
               <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, marginBottom: 4 }}>
-                  <Puzzle size={14} style={{ color: 'var(--color-lavender)' }} />
-                  <span>{tx('플러그인 (plugins/)', 'Plugins (plugins/)')}</span>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
+                    <Puzzle size={14} style={{ color: 'var(--color-lavender)' }} />
+                    <span>{tx('플러그인 (plugins/)', 'Plugins (plugins/)')}</span>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <input
+                      ref={pluginFileInputRef}
+                      type="file"
+                      accept=".zip"
+                      style={{ display: 'none' }}
+                      onChange={(e) => void handleInstallPluginFile(e.target.files?.[0] || null)}
+                    />
+                    <button
+                      type="button"
+                      className="ui-btn primary"
+                      style={{ padding: '4px 10px', fontSize: 12 }}
+                      disabled={installingPlugin}
+                      onClick={() => pluginFileInputRef.current?.click()}
+                    >
+                      <Upload size={12} />
+                      {installingPlugin ? tx('설치 중...', 'Installing...') : tx('플러그인 설치 (.zip)', 'Install Plugin (.zip)')}
+                    </button>
+                  </div>
                 </div>
-                {pluginsDir && (
-                  <div style={{ fontSize: 11.5, color: 'var(--text-faint)', marginBottom: 10 }}>
-                    {tx('경로', 'Path')}: {pluginsDir}
+                {(pluginsDir || userPluginsDir) && (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-faint)', marginBottom: 10, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {pluginsDir && <div>{tx('번들 경로', 'Bundled path')}: {pluginsDir}</div>}
+                    {userPluginsDir && <div>{tx('외부 경로', 'User plugins path')}: {userPluginsDir}</div>}
                   </div>
                 )}
                 {pluginsLoading ? (
@@ -755,8 +978,8 @@ export function SettingsModal() {
                 ) : plugins.length === 0 ? (
                   <div className="insp-card" style={{ cursor: 'default', fontSize: 12, color: 'var(--text-faint)' }}>
                     {tx(
-                      '설치된 플러그인이 없습니다. `plugins/<id>/manifest.json`을 추가하면 여기에 표시됩니다.',
-                      'No plugins installed. Add `plugins/<id>/manifest.json` to see them here.'
+                      '설치된 플러그인이 없습니다. 상단의 "플러그인 설치 (.zip)" 버튼으로 외부 플러그인을 추가할 수 있습니다.',
+                      'No plugins installed. Click "Install Plugin (.zip)" above to add external plugins.'
                     )}
                   </div>
                 ) : (
@@ -774,9 +997,12 @@ export function SettingsModal() {
                         }}
                       >
                         <div style={{ minWidth: 0, flex: 1 }}>
-                          <div className="insp-card-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <div className="insp-card-title" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                             <span>{p.name}</span>
                             {p.version && <span className="chip">{p.version}</span>}
+                            <span className="chip">
+                              {p.source === 'user' ? tx('외부', 'User') : tx('번들', 'Bundled')}
+                            </span>
                             {!p.valid && <span className="chip" style={{ color: '#f87171', borderColor: '#7f1d1d' }}>{tx('오류', 'Error')}</span>}
                           </div>
                           {p.description && <div className="insp-card-sub">{p.description}</div>}
@@ -793,13 +1019,28 @@ export function SettingsModal() {
                             <div style={{ fontSize: 11.5, color: '#f87171', marginTop: 4 }}>{p.error}</div>
                           )}
                         </div>
-                        <input
-                          type="checkbox"
-                          checked={p.enabled}
-                          disabled={!p.valid}
-                          onChange={(e) => void handleTogglePlugin(p, e.target.checked)}
-                          title={p.valid ? tx('플러그인 활성화/비활성화', 'Enable/disable plugin') : p.error}
-                        />
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          {p.removable && (
+                            <button
+                              type="button"
+                              className="ui-btn"
+                              style={{ padding: '3px 7px', fontSize: 11.5, color: '#f87171' }}
+                              disabled={uninstallingId === p.id}
+                              onClick={() => void handleUninstallPlugin(p)}
+                              title={tx('외부 플러그인 제거', 'Uninstall external plugin')}
+                            >
+                              <Trash2 size={12} />
+                              {tx('제거', 'Remove')}
+                            </button>
+                          )}
+                          <input
+                            type="checkbox"
+                            checked={p.enabled}
+                            disabled={!p.valid}
+                            onChange={(e) => void handleTogglePlugin(p, e.target.checked)}
+                            title={p.valid ? tx('플러그인 활성화/비활성화', 'Enable/disable plugin') : p.error}
+                          />
+                        </div>
                       </div>
                     ))}
                   </div>

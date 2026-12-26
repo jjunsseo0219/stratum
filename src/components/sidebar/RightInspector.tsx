@@ -149,9 +149,9 @@ export function RightInspector() {
     setSearchSeedQuery,
     setRightOpen,
     setTimelineTarget,
-    isPluginEnabled,
+    hasUiContribution,
   } = useWorkspace();
-  const chatPluginEnabled = isPluginEnabled('chat-gemini-cli');
+  const chatPluginEnabled = hasUiContribution('inspector-chat');
 
   useEffect(() => {
     if (!chatPluginEnabled && rightMode === 'chat') {
@@ -326,7 +326,15 @@ export function RightInspector() {
                 ))}
 
                 <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)', marginTop: 8 }}>
-                  {tx('유사 노트', 'Related Notes')} ({related.source === 'embeddinggemma-2' ? tx('AI 의미 기반', 'Semantic') : related.source === 'tag-graph-jaccard' ? tx('태그·링크 기반', 'Tags & Links') : tx('로컬', 'Local')})
+                  {tx('유사 노트', 'Related Notes')} (
+                  {related.source === 'local-lsa'
+                    ? tx('로컬 LSA 의미', 'Local LSA Semantic')
+                    : related.source === 'embeddinggemma-2' || related.source === 'ollama' || related.source === 'openai-compatible'
+                      ? tx('AI 의미 기반', 'Semantic')
+                      : related.source === 'tag-graph-jaccard'
+                        ? tx('태그·링크 기반', 'Tags & Links')
+                        : tx('로컬', 'Local')}
+                  )
                 </div>
                 {related.items.map((item) => (
                   <div key={item.path} className="insp-card" onClick={() => openFile(item.path)}>

@@ -27,6 +27,34 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     chunkSizeWarningLimit: 1800,
+    rollupOptions: {
+      output: {
+        manualChunks(id: string) {
+          if (!id.includes('node_modules')) return undefined;
+          if (id.includes('/three/') || id.includes('\\three\\')) return 'three';
+          if (id.includes('@codemirror') || id.includes('@lezer')) return 'codemirror';
+          if (
+            id.includes('react-markdown') ||
+            id.includes('remark-') ||
+            id.includes('rehype-') ||
+            id.includes('/katex/') ||
+            id.includes('\\katex\\')
+          ) {
+            return 'markdown';
+          }
+          if (
+            id.includes('/react/') ||
+            id.includes('\\react\\') ||
+            id.includes('/react-dom/') ||
+            id.includes('\\react-dom\\') ||
+            id.includes('lucide-react')
+          ) {
+            return 'vendor';
+          }
+          return undefined;
+        },
+      },
+    },
   },
   test: {
     environment: 'jsdom',

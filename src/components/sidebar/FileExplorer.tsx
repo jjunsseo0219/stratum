@@ -19,7 +19,7 @@ import {
 import { api } from '../../api/client';
 import { isDesktopApp, openWithDefaultApp, pickVaultFolder, showInFolder, startFileDrag } from '../../api/desktop';
 import { useI18n } from '../../i18n';
-import { useWorkspace } from '../../state/workspaceStore';
+import { useWorkspaceCore } from '../../state/workspaceStore';
 import type { VaultFileNode, VaultFolderNode, VaultTreeNode } from '../../types/vault';
 
 export function FileExplorer() {
@@ -37,7 +37,7 @@ export function FileExplorer() {
     includePast,
     setIncludePast,
     notify,
-  } = useWorkspace();
+  } = useWorkspaceCore();
 
   const [filter, setFilter] = useState('');
   const [sortBy, setSortBy] = useState<'name' | 'mtime'>('name');

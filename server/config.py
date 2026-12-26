@@ -129,6 +129,9 @@ PLUGIN_STATE_FILE = Path(
 PLUGINS_DIR = Path(
     os.environ.get("STRATUM_PLUGINS_DIR", str(PROJECT_ROOT / "plugins"))
 ).resolve()
+USER_PLUGINS_DIR = Path(
+    os.environ.get("STRATUM_USER_PLUGINS_DIR", str(APP_DATA_DIR / "plugins"))
+).resolve()
 INBOX_DIR = Path(
     os.environ.get("STRATUM_INBOX_DIR", DEFAULT_INBOX_DIR)
 ).resolve()
@@ -149,6 +152,12 @@ AUTOMATION_CONFIG_FILE = Path(
 ).resolve()
 AUTOMATION_LOG_FILE = Path(
     os.environ.get("STRATUM_AUTOMATION_LOG_FILE", str(APP_DATA_DIR / "automation-log.jsonl"))
+).resolve()
+SEARCH_INDEX_FILE = Path(
+    os.environ.get("STRATUM_SEARCH_INDEX_FILE", str(APP_DATA_DIR / "cache" / "vault_index.sqlite"))
+).resolve()
+SEARCH_CONFIG_FILE = Path(
+    os.environ.get("STRATUM_SEARCH_CONFIG_FILE", str(APP_DATA_DIR / "search-config.json"))
 ).resolve()
 
 # Only allow writing/reading real queue.db embeddings when explicitly opted in via STRATUM_USE_RAG=1.

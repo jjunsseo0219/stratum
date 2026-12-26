@@ -67,7 +67,7 @@ class TestMcpServerSignaturesAndSecurity(unittest.TestCase):
         self.tmp_inbox.cleanup()
         self.tmp_handoff.cleanup()
 
-    def test_all_16_mcp_tools_callable_without_signature_drift(self) -> None:
+    def test_core_11_mcp_tools_and_dynamic_plugin_loader(self) -> None:
         self.assertTrue(json.loads(mcp_srv.search_wiki("keyword"))["ok"])
         self.assertTrue(json.loads(mcp_srv.read_wiki_note("프로젝트/Note.md"))["ok"])
         self.assertTrue(json.loads(mcp_srv.open_note("프로젝트/Note.md"))["ok"])
@@ -75,27 +75,13 @@ class TestMcpServerSignaturesAndSecurity(unittest.TestCase):
         self.assertTrue(json.loads(mcp_srv.list_pending_reviews())["ok"])
 
         off_dir = self.inbox / "office"
-        ex_dir = self.inbox / "exam"
         off_dir.mkdir(parents=True, exist_ok=True)
-        ex_dir.mkdir(parents=True, exist_ok=True)
         csv_fp = off_dir / "t.csv"
         csv_fp.write_text("a,b\n1,2\n", encoding="utf-8")
-        pdf_fp = ex_dir / "e.pdf"
-        pdf_fp.write_bytes(b"%PDF-1.4\ntest\n")
 
         self.assertTrue(json.loads(mcp_srv.inbox_submit(str(csv_fp), plugin="office-converter"))["ok"])
         self.assertTrue(json.loads(mcp_srv.automation_status(limit=5))["ok"])
-        # Offline mode returns ok=False cleanly (no TypeError)
         self.assertEqual(json.loads(mcp_srv.automation_run_now(force_immediate=True))["mode"], "offline")
-
-        created = json.loads(mcp_srv.handoff_create(title="Card 1", source="gemini"))
-        self.assertTrue(created["ok"])
-        cid = created["card"]["id"]
-        self.assertTrue(json.loads(mcp_srv.handoff_update(card_id=cid, title="Card 1 Renamed", status="확인 필요"))["ok"])
-        self.assertEqual(json.loads(mcp_srv.handoff_list(status="확인 필요"))["count"], 1)
-
-        self.assertTrue(json.loads(mcp_srv.exam_analyze(file_path=str(pdf_fp)))["ok"])
-        self.assertTrue(json.loads(mcp_srv.office_convert(file_path=str(csv_fp), category="프로젝트"))["ok"])
         self.assertEqual(json.loads(mcp_srv.vault_lint())["mode"], "offline")
         self.assertTrue(json.loads(mcp_srv.vault_chronicle(period="all"))["ok"])
 
@@ -103,6 +89,56 @@ class TestMcpServerSignaturesAndSecurity(unittest.TestCase):
         self.assertTrue(rep["ok"])
         self.assertFalse(rep["saved"])
         self.assertTrue(rep["proposed"])
+
+        # Plugin-specific tools are no longer hardcoded on the core MCP module
+        self.assertFalse(hasattr(mcp_srv, "handoff_create"))
+        self.assertFalse(hasattr(mcp_srv, "exam_analyze"))
+        self.assertFalse(hasattr(mcp_srv, "office_convert"))
+
+        # Dynamic registration loads tools declared by enabled plugins
+        tmp_plugins = self.app_data / "plugins"
+        demo_dir = tmp_plugins / "demo-mcp"
+        (demo_dir / "worker").mkdir(parents=True, exist_ok=True)
+        (demo_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "id": "demo-mcp",
+                    "name": "Demo MCP",
+                    "version": "0.1.0",
+                    "entry": {"mcp": "worker/mcp_tools.py"},
+                    "default_enabled": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (demo_dir / "worker" / "mcp_tools.py").write_text(
+            "def register_mcp_tools(server, bridge):\n"
+            "    @server.tool()\n"
+            "    def demo_ping(msg: str = 'ok') -> str:\n"
+            "        return msg\n"
+            "    return ['demo_ping']\n",
+            encoding="utf-8",
+        )
+
+        class _FakeServer:
+            def __init__(self):
+                self.tools = {}
+
+            def tool(self):
+                def dec(fn):
+                    self.tools[fn.__name__] = fn
+                    return fn
+                return dec
+
+        fake_srv = _FakeServer()
+        loaded = mcp_srv.load_plugin_mcp_tools(
+            fake_srv,
+            mcp_srv.stratum_bridge,
+            plugins_dirs=[tmp_plugins],
+            state_file=self.app_data / "plugin-state.json",
+        )
+        self.assertEqual(loaded, ["demo_ping"])
+        self.assertEqual(fake_srv.tools["demo_ping"]("hi"), "hi")
 
     def test_read_wiki_note_blocks_hidden_sensitive_and_non_md(self) -> None:
         self.assertFalse(json.loads(mcp_srv.read_wiki_note(".git/config"))["ok"])

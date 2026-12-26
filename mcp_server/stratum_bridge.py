@@ -1052,6 +1052,91 @@ def office_convert(
     }
 
 
+def search_notes(
+    query: str,
+    *,
+    mode: str = "hybrid",
+    category: str = "",
+    top_k: int = 10,
+    use_graph: bool = True,
+    include_past: bool = False,
+) -> dict[str, Any] | None:
+    """Query the running Stratum backend /api/search for full 4-Signal RRF results.
+
+    Returns None when Stratum is offline, belongs to a different vault, or returns an error,
+    so callers can seamlessly fall back to the local SQLite derived index.
+    """
+    rt = _read_runtime()
+    if not rt:
+        return None
+    rt_vault = str(rt.get("vault_root") or "").strip()
+    if rt_vault:
+        try:
+            if Path(rt_vault).resolve() != get_vault_root():
+                return None
+        except Exception:
+            return None
+
+    safe_mode = "text" if str(mode or "hybrid").strip().lower() == "text" else "hybrid"
+    safe_k = max(1, min(int(top_k or 10), 50))
+    params = {
+        "q": query,
+        "mode": safe_mode,
+        "category": category or "",
+        "top_k": str(safe_k),
+        "use_graph": "1" if use_graph else "0",
+        "include_past": "1" if include_past else "0",
+    }
+    qs = urllib.parse.urlencode(params)
+    ok, data = request_stratum("GET", f"/api/search?{qs}", timeout=5.0)
+    if not ok or not isinstance(data, dict):
+        return None
+
+    raw_results = data.get("results")
+    if not isinstance(raw_results, list):
+        return None
+
+    results: list[dict[str, Any]] = []
+    for item in raw_results[:safe_k]:
+        if not isinstance(item, dict):
+            continue
+        rel = str(item.get("path") or "").replace("\\", "/")
+        if not rel or _is_sensitive_path(rel):
+            continue
+        raw_score = item.get("score")
+        if raw_score is None:
+            raw_score = item.get("rrf_score", 0.0)
+        entry: dict[str, Any] = {
+            "path": rel,
+            "title": str(item.get("title") or Path(rel).stem),
+            "category": str(item.get("category") or ""),
+            "score": round(float(raw_score or 0.0), 4),
+            "snippet": str(item.get("matched_chunk") or item.get("summary") or "")[:240],
+            "matched_section": str(item.get("matched_section") or ""),
+            "line": int(item.get("line") or 0),
+            "similarity": round(float(item.get("similarity") or 0.0), 4),
+            "rrf_score": round(float(item.get("rrf_score") or 0.0), 5),
+            "graph_boosted": bool(item.get("graph_boosted", False)),
+        }
+        if item.get("related_notes"):
+            entry["related_notes"] = item["related_notes"]
+        results.append(entry)
+
+    out: dict[str, Any] = {
+        "ok": True,
+        "mode": "live",
+        "search_mode": str(data.get("mode") or safe_mode),
+        "engine": str(data.get("engine") or "stratum-live"),
+        "query": query,
+        "count": len(results),
+        "results": results,
+        "bridge_paths": data.get("bridge_paths") if isinstance(data.get("bridge_paths"), list) else [],
+    }
+    if data.get("fallback_reason"):
+        out["fallback_reason"] = str(data["fallback_reason"])
+    return out
+
+
 def vault_lint() -> dict[str, Any]:
     ok, res = request_stratum("GET", "/api/lint", timeout=20.0)
     if ok:

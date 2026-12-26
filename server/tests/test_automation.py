@@ -11,7 +11,6 @@ import unittest
 import zipfile
 from pathlib import Path
 
-import fitz  # PyMuPDF
 from starlette.testclient import TestClient
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
@@ -20,13 +19,7 @@ if str(ROOT_DIR) not in sys.path:
 
 
 def _make_sample_pdf(dest: Path) -> None:
-    doc = fitz.open()
-    try:
-        p = doc.new_page(width=595, height=842)
-        p.insert_text((40, 80), "2026 Midterm Exam - Functions and Graphs Question 1.", fontsize=14)
-        doc.save(str(dest))
-    finally:
-        doc.close()
+    dest.write_bytes(b"%PDF-1.4\n1 0 obj << /Type /Catalog >> endobj\n%%EOF\n")
 
 
 def _make_sample_hwpx(dest: Path) -> None:
@@ -89,6 +82,7 @@ class TestAutomationEngine(unittest.TestCase):
         os.environ["STRATUM_PROPOSALS_DIR"] = str(self.app_data / "proposals")
         os.environ["STRATUM_PLUGIN_STATE_FILE"] = str(self.app_data / "plugin-state.json")
         os.environ["STRATUM_PLUGINS_DIR"] = str(ROOT_DIR / "plugins")
+        os.environ["STRATUM_USER_PLUGINS_DIR"] = str(self.app_data / "plugins")
         os.environ["STRATUM_INBOX_DIR"] = str(self.inbox)
         os.environ["STRATUM_INBOX_INDEX_FILE"] = str(self.app_data / "inbox-index.json")
         os.environ["STRATUM_CHAT_CONFIG_FILE"] = str(self.app_data / "chat-config.json")
@@ -114,6 +108,7 @@ class TestAutomationEngine(unittest.TestCase):
             "PROPOSALS_DIR": config.PROPOSALS_DIR,
             "PLUGIN_STATE_FILE": config.PLUGIN_STATE_FILE,
             "PLUGINS_DIR": config.PLUGINS_DIR,
+            "USER_PLUGINS_DIR": config.USER_PLUGINS_DIR,
             "INBOX_DIR": config.INBOX_DIR,
             "INBOX_INDEX_FILE": config.INBOX_INDEX_FILE,
             "CHAT_CONFIG_FILE": config.CHAT_CONFIG_FILE,
@@ -129,6 +124,7 @@ class TestAutomationEngine(unittest.TestCase):
         config.PROPOSALS_DIR = (self.app_data / "proposals").resolve()
         config.PLUGIN_STATE_FILE = (self.app_data / "plugin-state.json").resolve()
         config.PLUGINS_DIR = (ROOT_DIR / "plugins").resolve()
+        config.USER_PLUGINS_DIR = (self.app_data / "plugins").resolve()
         config.INBOX_DIR = self.inbox.resolve()
         config.INBOX_INDEX_FILE = (self.app_data / "inbox-index.json").resolve()
         config.CHAT_CONFIG_FILE = (self.app_data / "chat-config.json").resolve()
@@ -242,7 +238,93 @@ class TestAutomationEngine(unittest.TestCase):
         self.assertEqual(r_prot.json()["proposal"]["risk_level"], "medium")
         self.assertFalse((self.vault / "내신" / "보호노트.md").exists())
 
+    def _install_mock_inbox_plugins(self) -> None:
+        user_dir = self._config.USER_PLUGINS_DIR
+        exam_dir = user_dir / "exam-analyzer"
+        (exam_dir / "worker").mkdir(parents=True, exist_ok=True)
+        (exam_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "id": "exam-analyzer",
+                    "name": "Exam Mock",
+                    "version": "0.1.0",
+                    "permissions": ["vault:read", "vault:write", "inbox:process"],
+                    "entry": {"backend": "worker/plugin.py"},
+                    "inbox_config": {"subdir": "exam", "allowed_extensions": [".pdf", ".png"]},
+                    "default_enabled": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (exam_dir / "worker" / "plugin.py").write_text(
+            "from pathlib import Path\n"
+            "def run_automation_cycle(ctx, cfg, force_immediate, discover_fn, append_event_fn):\n"
+            "    counts = {'exams_submitted': 0, 'exams_analyzed': 0, 'exams_auto_approved': 0, 'errors': 0}\n"
+            "    if not cfg.get('auto_process_exam'):\n"
+            "        return counts\n"
+            "    d = ctx.config.INBOX_DIR.resolve() / 'exam'\n"
+            "    for fp in discover_fn(d, ('.pdf', '.png'), float(cfg.get('settle_sec', 2.5)), force_immediate):\n"
+            "        sub = ctx.inbox_service.submit_file(str(fp), plugin_id='exam-analyzer', copy_to_inbox=False)\n"
+            "        if not sub.get('duplicate'):\n"
+            "            counts['exams_submitted'] += 1\n"
+            "    for item in ctx.inbox_service.list_items('queued', 'exam-analyzer'):\n"
+            "        iid = item['id']\n"
+            "        fp = Path(item['inbox_path'])\n"
+            "        if b'CORRUPT' in fp.read_bytes():\n"
+            "            counts['errors'] += 1\n"
+            "            ctx.inbox_service.update_item(iid, {'status': 'error', 'last_error': 'corrupt pdf'})\n"
+            "            continue\n"
+            "        note = f'내신/{fp.stem}_분석.md'\n"
+            "        ctx.vault_service.save_note(note, '---\\nstatus: 확인 필요\\n---\\n\\nmock\\n', record_recovery=False)\n"
+            "        ctx.inbox_service.update_item(iid, {'status': 'review_needed', 'output_note_path': note})\n"
+            "        counts['exams_analyzed'] += 1\n"
+            "        if cfg.get('auto_approve_exams'):\n"
+            "            ctx.inbox_service.update_item(iid, {'status': 'approved'})\n"
+            "            counts['exams_auto_approved'] += 1\n"
+            "    return counts\n",
+            encoding="utf-8",
+        )
+        off_dir = user_dir / "office-converter"
+        (off_dir / "worker").mkdir(parents=True, exist_ok=True)
+        (off_dir / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "id": "office-converter",
+                    "name": "Office Mock",
+                    "version": "0.1.0",
+                    "permissions": ["vault:read", "vault:write", "inbox:process"],
+                    "entry": {"backend": "worker/plugin.py"},
+                    "inbox_config": {"subdir": "office", "allowed_extensions": [".hwpx", ".csv"]},
+                    "default_enabled": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        (off_dir / "worker" / "plugin.py").write_text(
+            "from pathlib import Path\n"
+            "def run_automation_cycle(ctx, cfg, force_immediate, discover_fn, append_event_fn):\n"
+            "    counts = {'office_submitted': 0, 'office_converted': 0, 'errors': 0}\n"
+            "    if not cfg.get('auto_process_office'):\n"
+            "        return counts\n"
+            "    d = ctx.config.INBOX_DIR.resolve() / 'office'\n"
+            "    for fp in discover_fn(d, ('.hwpx', '.csv'), float(cfg.get('settle_sec', 2.5)), force_immediate):\n"
+            "        sub = ctx.inbox_service.submit_file(str(fp), plugin_id='office-converter', copy_to_inbox=False)\n"
+            "        if not sub.get('duplicate'):\n"
+            "            counts['office_submitted'] += 1\n"
+            "    for item in ctx.inbox_service.list_items('queued', 'office-converter'):\n"
+            "        iid = item['id']\n"
+            "        fp = Path(item['inbox_path'])\n"
+            "        note = f'converted/{fp.stem}.md'\n"
+            "        ctx.vault_service.save_note(note, '---\\ntitle: mock\\n---\\n\\nconverted\\n', record_recovery=False)\n"
+            "        ctx.inbox_service.update_item(iid, {'status': 'converted', 'output_note_path': note})\n"
+            "        counts['office_converted'] += 1\n"
+            "    return counts\n",
+            encoding="utf-8",
+        )
+        self._srv.plugin_runtime.invalidate()
+
     def test_inbox_auto_worker_settle_exam_office_and_error_isolation(self) -> None:
+        self._install_mock_inbox_plugins()
         self._srv.plugin_loader.set_enabled("exam-analyzer", True)
         exam_dir = self.inbox / "exam"
         office_dir = self.inbox / "office"

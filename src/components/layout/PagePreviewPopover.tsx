@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api/client';
-import { useWorkspace } from '../../state/workspaceStore';
+import { useNoteBuffers, useWorkspaceCore } from '../../state/workspaceStore';
 import type { NoteDetail } from '../../types/vault';
 import { resolveVaultFile } from '../../utils/markdown';
 
 export function PagePreviewPopover() {
-  const { hoverPreview, setHoverPreview, cancelCloseHoverPreview, files, openFile } = useWorkspace();
+  const { hoverPreview, setHoverPreview, cancelCloseHoverPreview, files, openFile } = useWorkspaceCore();
+  const buffers = useNoteBuffers();
   const [note, setNote] = useState<NoteDetail | null>(null);
 
   useEffect(() => {
@@ -17,6 +18,11 @@ export function PagePreviewPopover() {
     const match = resolveVaultFile(target, files);
     if (!match || match.kind !== 'markdown') {
       setNote(null);
+      return;
+    }
+    const cached = buffers[match.path]?.detail;
+    if (cached) {
+      setNote(cached);
       return;
     }
     let alive = true;
@@ -31,7 +37,7 @@ export function PagePreviewPopover() {
     return () => {
       alive = false;
     };
-  }, [hoverPreview, files]);
+  }, [hoverPreview, files, buffers]);
 
   if (!hoverPreview || !note) return null;
 

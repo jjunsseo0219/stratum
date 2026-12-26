@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from . import config
+from .search_index import SearchIndex
 from .vault_service import VaultService, parse_frontmatter
 
 
@@ -23,12 +24,13 @@ class RagBridge:
 
     def __init__(self, vault: VaultService) -> None:
         self.vault = vault
+        self.search_index = SearchIndex(vault)
         self._rag_module: Any = None
         self._rag_load_error: str = ""
         self._rag_lock = threading.Lock()
         self._pending_sync: dict[str, float] = {}
         self._sync_status: dict[str, Any] = {
-            "mode": "real" if config.USE_REAL_RAG else "keyword-fallback",
+            "mode": "real" if config.USE_REAL_RAG else "fts5",
             "rag_loaded": False,
             "syncing": False,
             "last_synced_file": "",
@@ -36,6 +38,8 @@ class RagBridge:
             "pending_count": 0,
         }
         self._sync_task: asyncio.Task[None] | None = None
+        self._queue_vec_cache: tuple[str, int, int, list[str], Any] | None = None
+        self._related_cache: dict[tuple[str, int, int], dict[str, Any]] = {}
 
     def _get_rag(self) -> Any:
         if not config.USE_REAL_RAG:
@@ -73,7 +77,15 @@ class RagBridge:
                 return None
 
     def get_sync_status(self) -> dict[str, Any]:
-        return {**self._sync_status, "pending_count": len(self._pending_sync)}
+        st = self.search_index.stats()
+        cfg = self.search_index.get_config()
+        return {
+            **self._sync_status,
+            "pending_count": len(self._pending_sync),
+            "indexed_notes": st.get("indexed_notes", 0),
+            "embedded_notes": st.get("embedded_notes", 0),
+            "search_provider": cfg.get("provider", "fts5"),
+        }
 
     async def start_sync_worker(self) -> None:
         if not config.USE_REAL_RAG:
@@ -89,6 +101,12 @@ class RagBridge:
                 pass
 
     def schedule_incremental_sync(self, rel_path: str) -> None:
+        try:
+            self.search_index.sync_note(rel_path)
+            self._sync_status["last_synced_file"] = rel_path
+            self._sync_status["last_synced_at"] = time.strftime("%H:%M:%S")
+        except Exception:
+            pass
         if not config.USE_REAL_RAG:
             return
         self._pending_sync[rel_path] = time.time() + 1.5
@@ -180,12 +198,25 @@ class RagBridge:
                         "bridge_paths": bridge_paths,
                     }
                 except Exception as exc:
-                    # Graceful fallback to keyword search
-                    fallback = self._text_search(q, cat_filter, safe_k, include_past)
+                    # Graceful fallback to built-in SQLite FTS5 search
+                    fallback = self.search_index.search(
+                        q,
+                        mode="text",
+                        category=cat_filter,
+                        top_k=safe_k,
+                        include_past=include_past,
+                    )
                     fallback["fallback_reason"] = str(exc)
                     return fallback
 
-        return self._text_search(q, cat_filter, safe_k, include_past)
+        return self.search_index.search(
+            q,
+            mode=mode,
+            category=cat_filter,
+            top_k=safe_k,
+            use_graph=use_graph,
+            include_past=include_past,
+        )
 
     def _text_search(self, query: str, category: str, top_k: int, include_past: bool) -> dict[str, Any]:
         q_low = query.lower()
@@ -267,31 +298,54 @@ class RagBridge:
         if not cur_meta:
             return {"source": "none", "items": []}
 
+        cache_key = (rel, int(top_k), self.vault.index_revision)
+        cached_res = self._related_cache.get(cache_key)
+        if cached_res is not None:
+            return cached_res
+
+        def _store_and_return(result: dict[str, Any]) -> dict[str, Any]:
+            if len(self._related_cache) > 64:
+                self._related_cache.clear()
+            self._related_cache[cache_key] = result
+            return result
+
         # Try cached note embeddings from queue.db when using real vault
         db_path = config.LOG_DIR / "queue.db"
         if config.USE_REAL_RAG and db_path.is_file():
             try:
                 import numpy as np
 
-                with sqlite3.connect(str(db_path), timeout=3.0) as conn:
-                    rows = conn.execute("SELECT filepath, embedding FROM note_embeddings WHERE embedding IS NOT NULL").fetchall()
-                vecs: dict[str, np.ndarray] = {}
-                for fp, emb_raw in rows:
-                    r_rel = self._safe_rel(fp)
-                    if r_rel in meta_map and emb_raw:
-                        vec = np.asarray(json.loads(emb_raw), dtype=np.float32)
-                        norm = float(np.linalg.norm(vec))
-                        if norm > 0:
-                            vecs[r_rel] = vec / norm
-                if rel in vecs:
-                    target_vec = vecs[rel]
+                st = db_path.stat()
+                q_key = (str(db_path), int(st.st_mtime_ns), int(st.st_size))
+                if self._queue_vec_cache is not None and self._queue_vec_cache[:3] == q_key:
+                    vec_paths, vec_matrix = self._queue_vec_cache[3], self._queue_vec_cache[4]
+                else:
+                    with sqlite3.connect(str(db_path), timeout=3.0) as conn:
+                        rows = conn.execute("SELECT filepath, embedding FROM note_embeddings WHERE embedding IS NOT NULL").fetchall()
+                    p_list: list[str] = []
+                    v_list: list[np.ndarray] = []
+                    dim = 0
+                    for fp, emb_raw in rows:
+                        r_rel = self._safe_rel(fp)
+                        if r_rel and emb_raw:
+                            vec = np.asarray(json.loads(emb_raw), dtype=np.float32)
+                            norm = float(np.linalg.norm(vec))
+                            if norm > 0 and (dim == 0 or vec.shape[0] == dim):
+                                dim = vec.shape[0]
+                                p_list.append(r_rel)
+                                v_list.append(vec / norm)
+                    vec_paths = p_list
+                    vec_matrix = np.vstack(v_list) if v_list else None
+                    self._queue_vec_cache = (q_key[0], q_key[1], q_key[2], vec_paths, vec_matrix)
+
+                if vec_matrix is not None and rel in vec_paths:
+                    t_idx = vec_paths.index(rel)
+                    scores = vec_matrix @ vec_matrix[t_idx]
                     sims: list[tuple[float, str]] = []
-                    for other_rel, other_vec in vecs.items():
-                        if other_rel == rel or other_vec.shape != target_vec.shape:
+                    for i, other_rel in enumerate(vec_paths):
+                        if i == t_idx or other_rel not in meta_map or meta_map[other_rel]["is_meta"]:
                             continue
-                        if meta_map[other_rel]["is_meta"]:
-                            continue
-                        sims.append((float(np.dot(target_vec, other_vec)), other_rel))
+                        sims.append((float(scores[i]), other_rel))
                     sims.sort(key=lambda x: -x[0])
                     outbound_set = {
                         lk["resolved_path"]
@@ -311,9 +365,64 @@ class RagBridge:
                             "already_linked": other_rel in outbound_set,
                             "summary": om["summary"][:140],
                         })
-                    return {"source": "embeddinggemma-2", "items": items}
+                    return _store_and_return({"source": "embeddinggemma-2", "items": items})
             except Exception:
                 pass
+
+        # Built-in vector cache (Ollama / OpenAI-compatible embeddings)
+        vec_sims = self.search_index.get_related_by_vectors(rel, top_k=top_k + 4)
+        if vec_sims is not None:
+            outbound_set = {
+                lk["resolved_path"]
+                for lk in self.vault.get_outbound_map().get(rel, [])
+                if lk.get("resolved_path")
+            }
+            items = []
+            for sim, other_rel in vec_sims:
+                om = meta_map.get(other_rel)
+                if not om or om["is_meta"]:
+                    continue
+                items.append({
+                    "path": other_rel,
+                    "title": om["title"],
+                    "stem": om["stem"],
+                    "category": om["category"],
+                    "color": om["color"],
+                    "similarity": round(sim, 4),
+                    "already_linked": other_rel in outbound_set,
+                    "summary": om["summary"][:140],
+                })
+                if len(items) >= top_k:
+                    break
+            return _store_and_return({"source": self.search_index.get_config().get("provider", "embedding"), "items": items})
+
+        # Built-in Zero-Model Section LSA semantic similarity
+        lsa_sims = self.search_index.get_related_by_lsa(rel, top_k=top_k + 4)
+        if lsa_sims:
+            outbound_set = {
+                lk["resolved_path"]
+                for lk in self.vault.get_outbound_map().get(rel, [])
+                if lk.get("resolved_path")
+            }
+            items = []
+            for sim, other_rel in lsa_sims:
+                om = meta_map.get(other_rel)
+                if not om or om["is_meta"]:
+                    continue
+                items.append({
+                    "path": other_rel,
+                    "title": om["title"],
+                    "stem": om["stem"],
+                    "category": om["category"],
+                    "color": om["color"],
+                    "similarity": round(sim, 4),
+                    "already_linked": other_rel in outbound_set,
+                    "summary": om["summary"][:140],
+                })
+                if len(items) >= top_k:
+                    break
+            if items:
+                return _store_and_return({"source": "local-lsa", "items": items})
 
         # Fallback: tag & shared-neighbor Jaccard similarity
         cur_tags = {t.lower() for t in cur_meta.get("tags", [])}
@@ -342,7 +451,7 @@ class RagBridge:
             if total > 0.05:
                 fallback_scores.append((total, other_rel))
         fallback_scores.sort(key=lambda x: -x[0])
-        return {
+        return _store_and_return({
             "source": "tag-graph-jaccard",
             "items": [
                 {
@@ -357,7 +466,7 @@ class RagBridge:
                 }
                 for sc, orel in fallback_scores[:top_k]
             ],
-        }
+        })
 
     def suggest_wikilinks(self, rel_path: str, text_snippet: str = "", top_k: int = 6) -> dict[str, Any]:
         """Suggest unlinked existing notes whose titles/keywords appear in the text or via related embeddings."""

@@ -92,20 +92,7 @@ class GraphBridge:
             fp = config.VAULT_ROOT / rel
             if not fp.is_file():
                 continue
-            body_preview = ""
-            try:
-                raw = fp.read_text(encoding="utf-8", errors="replace")
-                # strip frontmatter for clean preview
-                if raw.startswith("---"):
-                    end_idx = raw.find("\n---", 3)
-                    if end_idx != -1:
-                        body_preview = raw[end_idx + 4:].strip()[:2200]
-                    else:
-                        body_preview = raw[:2200]
-                else:
-                    body_preview = raw[:2200]
-            except OSError:
-                pass
+            body_preview = meta["summary"]
 
             fm = meta.get("frontmatter") or {}
             fm_date = ""

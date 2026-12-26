@@ -9,7 +9,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api/client';
 import { useI18n } from '../../i18n';
-import { useWorkspace } from '../../state/workspaceStore';
+import { useWorkspaceCore } from '../../state/workspaceStore';
 import type { ChronicleResponse, ChronicleSource } from '../../types/vault';
 
 const PERIOD_OPTIONS: { id: string; label: string }[] = [
@@ -50,7 +50,7 @@ const CAT_COLORS: Record<string, string> = {
 
 export function ChroniclePane() {
   const { tx } = useI18n();
-  const { openFile, refreshTree, notify, config } = useWorkspace();
+  const { openFile, refreshTree, notify, config } = useWorkspaceCore();
   const categoryOptions = useMemo(
     () => (config?.categories?.length ? ['전체', ...config.categories, '기타'] : CATEGORY_OPTIONS_FALLBACK),
     [config?.categories]

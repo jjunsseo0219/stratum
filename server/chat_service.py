@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import os
@@ -233,18 +234,18 @@ class ChatService:
             sid = f"chat_{stamp}_{uuid.uuid4().hex[:8]}"
         fp = self._session_file(sid)
 
-        history = read_jsonl_events(fp) if fp.is_file() else []
+        history = await asyncio.to_thread(lambda: read_jsonl_events(fp) if fp.is_file() else [])
         user_msg = ChatMessage(
             id=f"msg_{uuid.uuid4().hex[:8]}",
             role="user",
             content=clean_prompt,
             created_at=_now_iso(),
         )
-        append_jsonl_event(fp, user_msg.to_dict())
+        await asyncio.to_thread(append_jsonl_event, fp, user_msg.to_dict())
 
         scope = ChatContextScope.from_dict(scope_raw or {})
-        chunks, citations = self.rag_adapter.retrieve_context(clean_prompt, scope)
-        health = backend.health()
+        chunks, citations = await asyncio.to_thread(self.rag_adapter.retrieve_context, clean_prompt, scope)
+        health = await asyncio.to_thread(backend.health)
         mode = str(health.get("mode") or "rag-fallback")
 
         yield (
@@ -293,7 +294,7 @@ class ChatService:
             citations=citations,
             metadata={"mode": mode, "aborted": aborted, "error": error_msg},
         )
-        append_jsonl_event(fp, assistant_msg.to_dict())
+        await asyncio.to_thread(append_jsonl_event, fp, assistant_msg.to_dict())
         yield (
             "done",
             {

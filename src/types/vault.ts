@@ -142,6 +142,34 @@ export interface SearchResponse {
   fallback_reason?: string;
 }
 
+export type SearchProvider = 'fts5' | 'ollama' | 'openai-compatible';
+
+export interface SearchIndexStats {
+  indexed_notes: number;
+  embedded_notes: number;
+  fts5_enabled: boolean;
+  trigram_enabled?: boolean;
+  lsa_sections?: number;
+  alias_count?: number;
+}
+
+export interface SearchConfigResponse {
+  provider: SearchProvider;
+  base_url?: string;
+  model: string;
+  has_api_key: boolean;
+  stats: SearchIndexStats;
+}
+
+export interface SearchReindexResponse {
+  ok: boolean;
+  updated: number;
+  removed: number;
+  embedded: number;
+  embed_errors: number;
+  stats: SearchIndexStats;
+}
+
 export interface RelatedNoteItem {
   path: string;
   title: string;
@@ -388,11 +416,17 @@ export interface PluginManifestSummary {
   valid: boolean;
   error: string;
   manifest_path: string;
+  source?: 'bundled' | 'user';
+  removable?: boolean;
+  plugin_dir?: string;
+  entry?: { backend?: string; mcp?: string };
+  inbox_config?: { subdir: string; allowed_extensions: string[] } | null;
 }
 
 export interface PluginsListResponse {
   plugins: PluginManifestSummary[];
   plugins_dir: string;
+  user_plugins_dir?: string;
 }
 
 export type ProposalStatus = 'pending' | 'accepted' | 'rejected';

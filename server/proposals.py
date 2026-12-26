@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -56,6 +57,22 @@ class ProposalStore:
 
     def __init__(self, vault: VaultService) -> None:
         self.vault = vault
+        self._cache_lock = threading.Lock()
+        self._cache_dir = ""
+        self._meta_cache: dict[str, tuple[int, dict[str, Any]]] = {}
+
+    def _sync_cache_dir(self, proposals_dir: Path) -> None:
+        cur_dir = str(proposals_dir)
+        if self._cache_dir != cur_dir:
+            self._meta_cache.clear()
+            self._cache_dir = cur_dir
+
+    def _cache_record(self, proposals_dir: Path, filename: str, mtime_ns: int, record: dict[str, Any]) -> dict[str, Any]:
+        summary = self.to_summary(record)
+        with self._cache_lock:
+            self._sync_cache_dir(proposals_dir)
+            self._meta_cache[filename] = (int(mtime_ns), summary)
+        return summary
 
     def _proposal_path(self, proposal_id: str) -> Path:
         if not PROPOSAL_ID_RE.match(proposal_id):
@@ -76,6 +93,11 @@ class ProposalStore:
         tmp = fp.with_suffix(fp.suffix + ".tmp_stratum")
         tmp.write_text(raw_json, encoding="utf-8", newline="\n")
         os.replace(tmp, fp)
+        try:
+            st = fp.stat()
+            self._cache_record(proposals_dir, fp.name, int(st.st_mtime_ns), record)
+        except OSError:
+            pass
         _mirror_proposal_backup(fp, raw_json)
 
     def _read_record(self, proposal_id: str) -> dict[str, Any]:
@@ -108,6 +130,7 @@ class ProposalStore:
             "require_review": bool(record.get("require_review", False)),
             "risk_level": str(record.get("risk_level", "")),
             "risk_reasons": list(record.get("risk_reasons") or []),
+            "risk_evaluated": bool(record.get("risk_evaluated", False)),
             "auto_approved": bool(record.get("auto_approved", False)),
             "decided_by": decided_by,
             "decided_at": str(record.get("decided_at") or ""),
@@ -187,17 +210,66 @@ class ProposalStore:
     def list_proposals(self, status: str = "pending", include_content: bool = False) -> list[dict[str, Any]]:
         proposals_dir = config.PROPOSALS_DIR
         if not proposals_dir.is_dir():
+            with self._cache_lock:
+                self._sync_cache_dir(proposals_dir)
+                self._meta_cache.clear()
             return []
         norm_status = (status or "pending").strip().lower()
         items: list[dict[str, Any]] = []
-        for fp in proposals_dir.glob("*.json"):
+        live_names: set[str] = set()
+        dir_str = str(proposals_dir)
+
+        try:
+            with os.scandir(dir_str) as it:
+                entries = [e for e in it if e.name.endswith(".json") and e.is_file(follow_symlinks=False)]
+        except OSError:
+            return []
+
+        with self._cache_lock:
+            self._sync_cache_dir(proposals_dir)
+
+        for entry in entries:
+            fname = entry.name
+            live_names.add(fname)
             try:
-                rec = json.loads(fp.read_text(encoding="utf-8"))
+                mtime_ns = int(entry.stat(follow_symlinks=False).st_mtime_ns)
+            except OSError:
+                continue
+
+            cached_summary: dict[str, Any] | None = None
+            with self._cache_lock:
+                cached = self._meta_cache.get(fname)
+                if cached is not None and cached[0] == mtime_ns:
+                    cached_summary = cached[1]
+
+            if cached_summary is not None:
+                if norm_status != "all" and cached_summary.get("status") != norm_status:
+                    continue
+                if include_content:
+                    try:
+                        rec = json.loads(Path(entry.path).read_text(encoding="utf-8"))
+                        items.append(rec)
+                    except Exception:
+                        continue
+                else:
+                    items.append(dict(cached_summary))
+                continue
+
+            try:
+                rec = json.loads(Path(entry.path).read_text(encoding="utf-8"))
             except Exception:
                 continue
-            if norm_status != "all" and rec.get("status") != norm_status:
+            summary = self._cache_record(proposals_dir, fname, mtime_ns, rec)
+            if norm_status != "all" and summary.get("status") != norm_status:
                 continue
-            items.append(rec if include_content else self.to_summary(rec))
+            items.append(rec if include_content else dict(summary))
+
+        with self._cache_lock:
+            if self._cache_dir == dir_str:
+                stale = [k for k in self._meta_cache if k not in live_names]
+                for k in stale:
+                    self._meta_cache.pop(k, None)
+
         items.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
         return items
 

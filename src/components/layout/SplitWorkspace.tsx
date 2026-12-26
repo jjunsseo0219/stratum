@@ -1,15 +1,22 @@
-import { useRef, useState } from 'react';
+import { Suspense, lazy, useRef, useState } from 'react';
 import { Columns2, FileText, FolderOpen, History, Image as ImageIcon, Kanban, Network, Rows2, X } from 'lucide-react';
 import { isDesktopApp, pickVaultFolder } from '../../api/desktop';
 import { useI18n } from '../../i18n';
-import { useWorkspace } from '../../state/workspaceStore';
+import { useNoteBuffers, useWorkspaceCore } from '../../state/workspaceStore';
 import type { PaneNode, WorkspaceTab } from '../../types/vault';
-import { ChroniclePane } from '../chronicle/ChroniclePane';
-import { ImageViewerPane } from '../editor/ImageViewerPane';
 import { MarkdownPane } from '../editor/MarkdownPane';
-import { PdfViewerPane } from '../editor/PdfViewerPane';
-import { UnifiedGraph3D } from '../graph/UnifiedGraph3D';
-import { HandoffKanbanPane } from '../kanban/HandoffKanbanPane';
+
+const ChroniclePane = lazy(() => import('../chronicle/ChroniclePane').then((m) => ({ default: m.ChroniclePane })));
+const ImageViewerPane = lazy(() => import('../editor/ImageViewerPane').then((m) => ({ default: m.ImageViewerPane })));
+const PdfViewerPane = lazy(() => import('../editor/PdfViewerPane').then((m) => ({ default: m.PdfViewerPane })));
+const UnifiedGraph3D = lazy(() => import('../graph/UnifiedGraph3D').then((m) => ({ default: m.UnifiedGraph3D })));
+const HandoffKanbanPane = lazy(() => import('../kanban/HandoffKanbanPane').then((m) => ({ default: m.HandoffKanbanPane })));
+
+const PANE_FALLBACK = (
+  <div className="empty-state" style={{ fontSize: 12.5, opacity: 0.7 }}>
+    Loading…
+  </div>
+);
 
 const TAB_DRAG_MIME = 'application/x-stratum-tab';
 let activeTabDrag: { paneId: string; tabId: string } | null = null;
@@ -35,10 +42,10 @@ function PaneRenderer({ node }: { node: PaneNode }) {
     resizeSplit,
     openGraph3D,
     createNewNote,
-    buffers,
     tree,
     notify,
-  } = useWorkspace();
+  } = useWorkspaceCore();
+  const buffers = useNoteBuffers();
   const desktopEnabled = isDesktopApp();
   const isEmptyVault = (tree?.total_files ?? 0) === 0;
   const splitRef = useRef<HTMLDivElement | null>(null);
@@ -276,18 +283,38 @@ function PaneRenderer({ node }: { node: PaneNode }) {
             viewMode={activeTab.viewMode || 'live'}
           />
         )}
-        {activeTab?.kind === 'pdf' && activeTab.path && <PdfViewerPane path={activeTab.path} />}
-        {activeTab?.kind === 'image' && activeTab.path && <ImageViewerPane path={activeTab.path} />}
-        {activeTab?.kind === 'graph3d' && <UnifiedGraph3D />}
-        {activeTab?.kind === 'kanban' && <HandoffKanbanPane />}
-        {activeTab?.kind === 'chronicle' && <ChroniclePane />}
+        {activeTab?.kind === 'pdf' && activeTab.path && (
+          <Suspense fallback={PANE_FALLBACK}>
+            <PdfViewerPane path={activeTab.path} />
+          </Suspense>
+        )}
+        {activeTab?.kind === 'image' && activeTab.path && (
+          <Suspense fallback={PANE_FALLBACK}>
+            <ImageViewerPane path={activeTab.path} />
+          </Suspense>
+        )}
+        {activeTab?.kind === 'graph3d' && (
+          <Suspense fallback={PANE_FALLBACK}>
+            <UnifiedGraph3D />
+          </Suspense>
+        )}
+        {activeTab?.kind === 'kanban' && (
+          <Suspense fallback={PANE_FALLBACK}>
+            <HandoffKanbanPane />
+          </Suspense>
+        )}
+        {activeTab?.kind === 'chronicle' && (
+          <Suspense fallback={PANE_FALLBACK}>
+            <ChroniclePane />
+          </Suspense>
+        )}
       </div>
     </div>
   );
 }
 
 export function SplitWorkspace() {
-  const { rootPane } = useWorkspace();
+  const { rootPane } = useWorkspaceCore();
   return (
     <main className="workspace-area">
       <PaneRenderer node={rootPane} />

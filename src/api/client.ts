@@ -30,6 +30,9 @@ import type {
   RecoverySnapshotFull,
   RecoverySnapshotMeta,
   RelatedNoteItem,
+  SearchConfigResponse,
+  SearchProvider,
+  SearchReindexResponse,
   SearchResponse,
   SyncStatus,
   TagCountItem,
@@ -46,6 +49,7 @@ let authToken = '';
 let rawTicket = '';
 let ticketRefreshTimer: number | null = null;
 let initialized = false;
+let initPromise: Promise<void> | null = null;
 
 async function refreshRawTicket(): Promise<void> {
   if (!authToken) return;
@@ -69,24 +73,33 @@ async function refreshRawTicket(): Promise<void> {
 
 export async function initApiClient(): Promise<void> {
   if (initialized) return;
-  const cfg = await getBackendConfig();
-  if (cfg) {
-    if (cfg.baseUrl) baseUrl = cfg.baseUrl.replace(/\/+$/, '');
-    if (cfg.token) authToken = cfg.token;
-  } else {
-    const params = new URLSearchParams(window.location.search);
-    const paramUrl = params.get('api');
-    if (paramUrl) baseUrl = paramUrl.replace(/\/+$/, '');
-  }
-  initialized = true;
-  if (authToken) {
-    await refreshRawTicket();
-    if (ticketRefreshTimer === null && typeof window !== 'undefined') {
-      ticketRefreshTimer = window.setInterval(() => {
-        void refreshRawTicket();
-      }, 10 * 60 * 1000);
+  if (initPromise) return initPromise;
+  initPromise = (async () => {
+    try {
+      const cfg = await getBackendConfig();
+      if (cfg) {
+        if (cfg.baseUrl) baseUrl = cfg.baseUrl.replace(/\/+$/, '');
+        if (cfg.token) authToken = cfg.token;
+      } else {
+        const params = new URLSearchParams(window.location.search);
+        const paramUrl = params.get('api');
+        if (paramUrl) baseUrl = paramUrl.replace(/\/+$/, '');
+      }
+      initialized = true;
+      if (authToken) {
+        await refreshRawTicket();
+        if (ticketRefreshTimer === null && typeof window !== 'undefined') {
+          ticketRefreshTimer = window.setInterval(() => {
+            void refreshRawTicket();
+          }, 10 * 60 * 1000);
+        }
+      }
+    } catch (err) {
+      initPromise = null;
+      throw err;
     }
-  }
+  })();
+  return initPromise;
 }
 
 export function getApiBaseUrl(): string {
@@ -204,6 +217,23 @@ export const api = {
     });
     return req<SearchResponse>(`/api/search?${qs.toString()}`);
   },
+  searchConfig: () => req<SearchConfigResponse>('/api/search/config'),
+  updateSearchConfig: (patch: {
+    provider?: SearchProvider;
+    base_url?: string;
+    model?: string;
+    api_key?: string;
+    clear_api_key?: boolean;
+  }) =>
+    req<{ ok: boolean } & SearchConfigResponse>('/api/search/config', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
+  reindexSearch: (embed = false) =>
+    req<SearchReindexResponse>('/api/search/reindex', {
+      method: 'POST',
+      body: JSON.stringify({ embed }),
+    }),
   relatedNotes: (path: string, topK = 8) =>
     req<{ source: string; items: RelatedNoteItem[] }>(`/api/notes/related?path=${encodeURIComponent(path)}&top_k=${topK}`),
   suggestLinks: (path: string, text: string, topK = 6) =>
@@ -244,6 +274,18 @@ export const api = {
     req<{ ok: boolean; plugin: PluginManifestSummary }>(`/api/plugins/${encodeURIComponent(pluginId)}/toggle`, {
       method: 'POST',
       body: JSON.stringify({ enabled }),
+    }),
+  installPluginZip: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return req<{ ok: boolean; plugin: PluginManifestSummary }>('/api/plugins/install', {
+      method: 'POST',
+      body: form,
+    });
+  },
+  uninstallPlugin: (pluginId: string) =>
+    req<{ ok: boolean; id: string }>(`/api/plugins/${encodeURIComponent(pluginId)}`, {
+      method: 'DELETE',
     }),
   proposals: (status: ProposalStatus | 'all' = 'pending') =>
     req<{ proposals: EditProposalSummary[]; pending_count: number }>(

@@ -58,6 +58,23 @@ def _plugin_subdir(plugin_id: str) -> str:
 class InboxService:
     """Manages pure-JSON inbox queue metadata and SHA-256 dedup outside the git vault."""
 
+    def __init__(self, plugin_loader: Any = None) -> None:
+        self.plugin_loader = plugin_loader
+
+    def _allowed_exts(self, plugin_id: str) -> frozenset[str]:
+        if self.plugin_loader is not None and hasattr(self.plugin_loader, "get_inbox_config"):
+            cfg = self.plugin_loader.get_inbox_config(plugin_id)
+            if cfg and cfg.get("allowed_extensions"):
+                return frozenset(str(e).lower() for e in cfg["allowed_extensions"])
+        return _allowed_exts_for_plugin(plugin_id)
+
+    def _subdir(self, plugin_id: str) -> str:
+        if self.plugin_loader is not None and hasattr(self.plugin_loader, "get_inbox_config"):
+            cfg = self.plugin_loader.get_inbox_config(plugin_id)
+            if cfg and cfg.get("subdir"):
+                return str(cfg["subdir"])
+        return _plugin_subdir(plugin_id)
+
     def _read_index(self) -> dict[str, Any]:
         index_file = config.INBOX_INDEX_FILE
         if not index_file.is_file():
@@ -84,7 +101,7 @@ class InboxService:
         copy_to_inbox: bool = True,
     ) -> dict[str, Any]:
         _ = copy_to_inbox  # Files must already reside inside INBOX_DIR (use stage_uploaded_file or native picker).
-        allowed_exts = _allowed_exts_for_plugin(plugin_id)
+        allowed_exts = self._allowed_exts(plugin_id)
         src = config.resolve_inbox_path(
             file_path,
             must_exist=True,
@@ -105,7 +122,7 @@ class InboxService:
                     "message": f"이미 등록된 동일 파일입니다 ({existing.get('filename', src.name)}).",
                 }
 
-        subdir = _plugin_subdir(plugin_id)
+        subdir = self._subdir(plugin_id)
         inbox_path = str(src)
 
         now = _now_iso()
@@ -148,7 +165,7 @@ class InboxService:
         if config.is_sensitive_path(cleaned):
             raise PermissionError("Sensitive file submission blocked")
         ext = Path(cleaned).suffix.lower()
-        allowed_exts = _allowed_exts_for_plugin(plugin_id)
+        allowed_exts = self._allowed_exts(plugin_id)
         if ext not in allowed_exts:
             raise ValueError(f"Unsupported file extension for {plugin_id}: {ext}")
 
@@ -163,7 +180,7 @@ class InboxService:
                     "message": f"이미 등록된 동일 파일입니다 ({existing.get('filename', cleaned)}).",
                 }
 
-        subdir = _plugin_subdir(plugin_id)
+        subdir = self._subdir(plugin_id)
         target_dir = (config.INBOX_DIR.resolve() / subdir).resolve()
         target_dir.mkdir(parents=True, exist_ok=True)
         stem = Path(cleaned).stem or "upload"
@@ -211,7 +228,7 @@ class InboxService:
         plugin_id: str = "exam-analyzer",
         allowed_exts: tuple[str, ...] = (".pdf", ".png", ".jpg", ".jpeg", ".webp"),
     ) -> dict[str, Any]:
-        subdir = _plugin_subdir(plugin_id)
+        subdir = self._subdir(plugin_id)
         target_dir = config.INBOX_DIR.resolve() / subdir
         if not target_dir.is_dir():
             return {"scanned": 0, "added": [], "duplicates": [], "scan_dir": str(target_dir)}

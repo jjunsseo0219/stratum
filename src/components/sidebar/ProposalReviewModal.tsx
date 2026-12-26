@@ -76,7 +76,7 @@ export function ProposalReviewModal() {
     setModal,
     proposalSection,
     setProposalSection,
-    isPluginEnabled,
+    hasInboxContribution,
     requestConfirm,
     openFile,
     openSplitPair,
@@ -90,8 +90,8 @@ export function ProposalReviewModal() {
     notify,
   } = useWorkspace();
 
-  const examEnabled = isPluginEnabled('exam-analyzer');
-  const officeEnabled = isPluginEnabled('office-converter');
+  const examEnabled = hasInboxContribution('exam');
+  const officeEnabled = hasInboxContribution('office');
   const section: ModalSection =
     proposalSection === 'exams' && !examEnabled
       ? 'proposals'

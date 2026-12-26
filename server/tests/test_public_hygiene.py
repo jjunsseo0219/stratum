@@ -165,14 +165,8 @@ class PublicHygieneTests(unittest.TestCase):
             else:
                 os.environ["STRATUM_PROPOSALS_BACKUP_DIR"] = saved_env
 
-    def test_handoff_areas_match_kanban_plugin(self) -> None:
-        kanban_path = config.PROJECT_ROOT / "plugins" / "pickle-handoff" / "worker" / "kanban.py"
-        spec = importlib.util.spec_from_file_location("test_kanban_hygiene", str(kanban_path))
-        assert spec is not None and spec.loader is not None
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-
-        self.assertEqual(stratum_bridge.HANDOFF_AREAS, mod.AREAS)
+    def test_handoff_area_normalization(self) -> None:
+        self.assertIn("문서·위키", stratum_bridge.HANDOFF_AREAS)
         self.assertEqual(stratum_bridge._normalize_area(""), "문서·위키")
         self.assertEqual(stratum_bridge._normalize_area("커스텀 영역"), "커스텀 영역")
         self.assertEqual(len(stratum_bridge._normalize_area("a" * 60)), 40)

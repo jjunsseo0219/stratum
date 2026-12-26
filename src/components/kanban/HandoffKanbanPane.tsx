@@ -9,7 +9,7 @@ import {
 import { api } from '../../api/client';
 import { openExternal } from '../../api/desktop';
 import { useI18n } from '../../i18n';
-import { useWorkspace } from '../../state/workspaceStore';
+import { useWorkspaceCore } from '../../state/workspaceStore';
 import { isSafeHandoffLink } from '../../utils/security';
 import type {
   HandoffArea,
@@ -57,7 +57,7 @@ const EMPTY_DRAFT: CardDraft = {
 
 export function HandoffKanbanPane() {
   const { tx } = useI18n();
-  const { handoffVersion, refreshReviewHandoffsCount, openWikilink, requestConfirm, notify } = useWorkspace();
+  const { handoffVersion, refreshReviewHandoffsCount, openWikilink, requestConfirm, notify } = useWorkspaceCore();
   const [cards, setCards] = useState<HandoffCard[]>([]);
   const [schemaAreas, setSchemaAreas] = useState<string[]>(DEFAULT_AREAS);
   const [schemaAssignees, setSchemaAssignees] = useState<string[]>(DEFAULT_ASSIGNEES);

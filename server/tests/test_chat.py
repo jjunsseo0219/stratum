@@ -82,6 +82,7 @@ class TestChatPhase1B(unittest.TestCase):
         config.CHAT_CONFIG_FILE = (self.app_data / "chat-config.json").resolve()
         config.PLUGIN_STATE_FILE = (self.app_data / "plugin-state.json").resolve()
         config.PLUGINS_DIR = (ROOT_DIR / "plugins").resolve()
+        config.USER_PLUGINS_DIR = (self.app_data / "plugins").resolve()
         config.USE_REAL_RAG = False
         config.ALLOW_INSECURE_NO_AUTH = True
         config.AUTH_TOKEN = ""

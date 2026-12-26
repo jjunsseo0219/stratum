@@ -13,7 +13,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { useWorkspace } from '../../state/workspaceStore';
+import { useWorkspaceCore } from '../../state/workspaceStore';
 
 export function Ribbon() {
   const { tx } = useI18n();
@@ -34,10 +34,11 @@ export function Ribbon() {
     pendingProposalsCount,
     reviewExamsCount,
     reviewHandoffsCount,
-    isPluginEnabled,
-  } = useWorkspace();
-  const handoffEnabled = isPluginEnabled('pickle-handoff');
-  const examEnabled = isPluginEnabled('exam-analyzer');
+    hasUiContribution,
+    hasInboxContribution,
+  } = useWorkspaceCore();
+  const handoffEnabled = hasUiContribution('kanban-tab');
+  const examEnabled = hasInboxContribution('exam');
   const visibleExamCount = examEnabled ? reviewExamsCount : 0;
   const totalPendingReviews = pendingProposalsCount + visibleExamCount;
 

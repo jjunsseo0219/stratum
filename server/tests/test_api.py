@@ -93,6 +93,7 @@ class TestStratumAPI(unittest.TestCase):
         os.environ["STRATUM_PROPOSALS_DIR"] = str(self.app_data_path / "proposals")
         os.environ["STRATUM_PLUGIN_STATE_FILE"] = str(self.app_data_path / "plugin-state.json")
         os.environ["STRATUM_PLUGINS_DIR"] = str(self.plugins_path)
+        os.environ["STRATUM_USER_PLUGINS_DIR"] = str(self.app_data_path / "plugins")
         os.environ["STRATUM_INBOX_DIR"] = str(self.inbox_path)
         os.environ["STRATUM_INBOX_INDEX_FILE"] = str(self.app_data_path / "inbox-index.json")
         os.environ["STRATUM_AUTOMATION_CONFIG_FILE"] = str(self.app_data_path / "automation-config.json")
@@ -108,10 +109,13 @@ class TestStratumAPI(unittest.TestCase):
         config.PROPOSALS_DIR = (self.app_data_path / "proposals").resolve()
         config.PLUGIN_STATE_FILE = (self.app_data_path / "plugin-state.json").resolve()
         config.PLUGINS_DIR = self.plugins_path.resolve()
+        config.USER_PLUGINS_DIR = (self.app_data_path / "plugins").resolve()
         config.INBOX_DIR = self.inbox_path.resolve()
         config.INBOX_INDEX_FILE = (self.app_data_path / "inbox-index.json").resolve()
         config.AUTOMATION_CONFIG_FILE = (self.app_data_path / "automation-config.json").resolve()
         config.AUTOMATION_LOG_FILE = (self.app_data_path / "automation-log.jsonl").resolve()
+        config.SEARCH_INDEX_FILE = (self.app_data_path / "cache" / "vault_index.sqlite").resolve()
+        config.SEARCH_CONFIG_FILE = (self.app_data_path / "search-config.json").resolve()
         config.USE_REAL_RAG = False
         config.ALLOW_INSECURE_NO_AUTH = True
         config.AUTH_TOKEN = ""

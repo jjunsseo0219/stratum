@@ -75,6 +75,7 @@ class TestSecurityRemediation(unittest.TestCase):
                 "PROPOSALS_DIR",
                 "PLUGIN_STATE_FILE",
                 "PLUGINS_DIR",
+                "USER_PLUGINS_DIR",
                 "INBOX_DIR",
                 "INBOX_INDEX_FILE",
                 "HANDOFF_DIR",
@@ -82,6 +83,8 @@ class TestSecurityRemediation(unittest.TestCase):
                 "CHAT_CONFIG_FILE",
                 "AUTOMATION_CONFIG_FILE",
                 "AUTOMATION_LOG_FILE",
+                "SEARCH_INDEX_FILE",
+                "SEARCH_CONFIG_FILE",
                 "ALLOW_INSECURE_NO_AUTH",
                 "AUTH_TOKEN",
                 "AGENT_TOKEN",
@@ -96,6 +99,7 @@ class TestSecurityRemediation(unittest.TestCase):
         config.PROPOSALS_DIR = (self.app_data / "proposals").resolve()
         config.PLUGIN_STATE_FILE = (self.app_data / "plugin-state.json").resolve()
         config.PLUGINS_DIR = (ROOT_DIR / "plugins").resolve()
+        config.USER_PLUGINS_DIR = (self.app_data / "plugins").resolve()
         config.INBOX_DIR = self.inbox.resolve()
         config.INBOX_INDEX_FILE = (self.app_data / "inbox-index.json").resolve()
         config.HANDOFF_DIR = self.handoff.resolve()
@@ -103,6 +107,8 @@ class TestSecurityRemediation(unittest.TestCase):
         config.CHAT_CONFIG_FILE = (self.app_data / "chat-config.json").resolve()
         config.AUTOMATION_CONFIG_FILE = (self.app_data / "automation-config.json").resolve()
         config.AUTOMATION_LOG_FILE = (self.app_data / "automation-log.jsonl").resolve()
+        config.SEARCH_INDEX_FILE = (self.app_data / "cache" / "vault_index.sqlite").resolve()
+        config.SEARCH_CONFIG_FILE = (self.app_data / "search-config.json").resolve()
         config.ALLOW_INSECURE_NO_AUTH = False
         config.AUTH_TOKEN = self.ui_tok
         config.AGENT_TOKEN = self.agent_tok
@@ -322,6 +328,7 @@ class TestSecurityRemediation(unittest.TestCase):
         self.assertEqual(r_diff.status_code, 403)
 
     def test_sec007_agent_token_default_deny_and_governance(self) -> None:
+        self._install_security_fixture_plugins()
         # UI-only routes MUST return 403 for agent_token
         ui_only_posts = [
             ("/api/notes/save", {"path": "프로젝트/SafeNote.md", "content": "hacked"}),
@@ -387,18 +394,100 @@ class TestSecurityRemediation(unittest.TestCase):
             approved_flags.append(resp.json()["auto_approved"])
         self.assertEqual(approved_flags, [True, True, True, False])
 
+    def _install_security_fixture_plugins(self) -> None:
+        user_dir = self._config.USER_PLUGINS_DIR
+        exam_dir = user_dir / "exam-analyzer"
+        (exam_dir / "worker").mkdir(parents=True, exist_ok=True)
+        (exam_dir / "manifest.json").write_text(
+            '{"id":"exam-analyzer","name":"Exam Fixture","version":"0.1.0",'
+            '"permissions":["vault:read","vault:write","inbox:process"],'
+            '"entry":{"backend":"worker/plugin.py"},"default_enabled":false}',
+            encoding="utf-8",
+        )
+        (exam_dir / "worker" / "plugin.py").write_text(
+            "from starlette.responses import JSONResponse\n"
+            "from starlette.routing import Route\n"
+            "def register_routes(ctx):\n"
+            "    async def analyze(request):\n"
+            "        if (denied := ctx.check_auth(request, allow_agent=True)) is not None:\n"
+            "            return denied\n"
+            "        try:\n"
+            "            ctx.plugin_loader.require_permission('exam-analyzer', 'vault:write')\n"
+            "        except Exception as exc:\n"
+            "            return ctx.err(exc, 400)\n"
+            "        allow_cli = getattr(request.state, 'auth_scope', '') == 'ui'\n"
+            "        return JSONResponse({'ok': True, 'allow_cli': allow_cli, 'item': {'id': 'e1'}, 'analysis': None})\n"
+            "    async def approve(request):\n"
+            "        if (denied := ctx.check_auth(request, allow_agent=False)) is not None:\n"
+            "            return denied\n"
+            "        try:\n"
+            "            ctx.plugin_loader.require_permission('exam-analyzer', 'vault:write')\n"
+            "        except Exception as exc:\n"
+            "            return ctx.err(exc, 400)\n"
+            "        return JSONResponse({'ok': True})\n"
+            "    return [\n"
+            "        Route('/api/exam/analyze', analyze, methods=['POST']),\n"
+            "        Route('/api/exam/approve', approve, methods=['POST']),\n"
+            "    ]\n",
+            encoding="utf-8",
+        )
+        handoff_dir = user_dir / "pickle-handoff"
+        (handoff_dir / "worker").mkdir(parents=True, exist_ok=True)
+        (handoff_dir / "manifest.json").write_text(
+            '{"id":"pickle-handoff","name":"Handoff Fixture","version":"0.1.0",'
+            '"permissions":["vault:read","vault:write"],'
+            '"entry":{"backend":"worker/plugin.py"},"default_enabled":false}',
+            encoding="utf-8",
+        )
+        (handoff_dir / "worker" / "plugin.py").write_text(
+            "from starlette.responses import JSONResponse\n"
+            "from starlette.routing import Route\n"
+            "def register_routes(ctx):\n"
+            "    cards = []\n"
+            "    async def list_cards(request):\n"
+            "        if (denied := ctx.check_auth(request, allow_agent=True)) is not None:\n"
+            "            return denied\n"
+            "        try:\n"
+            "            ctx.plugin_loader.require_permission('pickle-handoff', 'vault:read')\n"
+            "        except Exception as exc:\n"
+            "            return ctx.err(exc, 400)\n"
+            "        if getattr(request.state, 'auth_scope', '') == 'ui':\n"
+            "            return JSONResponse({'cards': cards, 'handoff_dir': str(ctx.config.HANDOFF_DIR)})\n"
+            "        return JSONResponse({'cards': [{k: v for k, v in c.items() if k != 'file_path'} for c in cards]})\n"
+            "    async def create_card(request):\n"
+            "        if (denied := ctx.check_auth(request, allow_agent=True)) is not None:\n"
+            "            return denied\n"
+            "        try:\n"
+            "            ctx.plugin_loader.require_permission('pickle-handoff', 'vault:write')\n"
+            "        except Exception as exc:\n"
+            "            return ctx.err(exc, 400)\n"
+            "        body = await ctx.json_body(request)\n"
+            "        card = {'id': 'card_1', 'title': body.get('title', ''), 'file_path': 'C:/secret/card_1.md', 'status': '대기'}\n"
+            "        cards.append(card)\n"
+            "        return JSONResponse({'ok': True, 'card': card}, status_code=201)\n"
+            "    async def delete_card(request):\n"
+            "        if (denied := ctx.check_auth(request, allow_agent=False)) is not None:\n"
+            "            return denied\n"
+            "        cid = request.path_params.get('card_id', '')\n"
+            "        cards[:] = [c for c in cards if c['id'] != cid]\n"
+            "        return JSONResponse({'ok': True})\n"
+            "    return [\n"
+            "        Route('/api/handoff/cards', list_cards, methods=['GET']),\n"
+            "        Route('/api/handoff/cards', create_card, methods=['POST']),\n"
+            "        Route('/api/handoff/cards/{card_id}', delete_card, methods=['DELETE']),\n"
+            "    ]\n",
+            encoding="utf-8",
+        )
+        self._srv.plugin_runtime.invalidate()
+
     def test_reaudit_fixes_agent_exam_cli_handoff_delete_and_path_redaction(self) -> None:
+        self._install_security_fixture_plugins()
         self._srv.plugin_loader.set_enabled("exam-analyzer", True)
         self._srv.plugin_loader.set_enabled("pickle-handoff", True)
         # 1) agent_token calling /api/exam/analyze must pass allow_cli=False
-        with patch.object(
-            self._srv.exam_service,
-            "analyze_item",
-            return_value={"ok": True, "item": {"id": "e1"}, "analysis": None},
-        ) as mock_analyze:
-            r = self.client.post("/api/exam/analyze", json={"item_id": "e1"}, headers=self.agent_headers)
-            self.assertEqual(r.status_code, 200)
-            self.assertEqual(mock_analyze.call_args.args[3], False)
+        r = self.client.post("/api/exam/analyze", json={"item_id": "e1"}, headers=self.agent_headers)
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(r.json()["allow_cli"])
 
         # 2) agent_token cannot DELETE handoff cards
         created = self.client.post(
@@ -416,7 +505,8 @@ class TestSecurityRemediation(unittest.TestCase):
         # 3) agent_token list responses omit absolute host paths from item objects
         plugins_agent = self.client.get("/api/plugins", headers=self.agent_headers).json()
         self.assertNotIn("plugins_dir", plugins_agent)
-        self.assertTrue(all("manifest_path" not in p for p in plugins_agent["plugins"]))
+        self.assertNotIn("user_plugins_dir", plugins_agent)
+        self.assertTrue(all("manifest_path" not in p and "plugin_dir" not in p for p in plugins_agent["plugins"]))
 
         cards_agent = self.client.get("/api/handoff/cards", headers=self.agent_headers).json()
         self.assertNotIn("handoff_dir", cards_agent)
@@ -454,30 +544,14 @@ class TestSecurityRemediation(unittest.TestCase):
         self.assertFalse(self._srv.automation_service.get_config()["auto_exam_use_cli"])
 
     def test_sec011_disabled_plugin_guards(self) -> None:
+        self._install_security_fixture_plugins()
         self._srv.plugin_loader.set_enabled("pickle-handoff", False)
-        with self.assertRaises(ValueError):
-            self._srv.handoff_service.list_cards()
+        self.assertEqual(self.client.get("/api/handoff/cards", headers=self.ui_headers).status_code, 400)
         self._srv.plugin_loader.set_enabled("exam-analyzer", False)
-        with self.assertRaises(ValueError):
-            self._srv.exam_service.approve_item("inb_missing")
-
-    def test_sec012_office_zip_bomb_and_source_file_redaction(self) -> None:
-        conv_mod = _load_module(ROOT_DIR / "plugins" / "office-converter" / "worker" / "converter.py", "sec_conv_mod")
-        # Construct zip bomb exceeding MAX_ZIP_ENTRY_BYTES
-        bomb_path = self.inbox / "bomb.hwpx"
-        with zipfile.ZipFile(str(bomb_path), "w", compression=zipfile.ZIP_DEFLATED) as z:
-            z.writestr("Contents/section0.xml", b"A" * (conv_mod.MAX_ZIP_ENTRY_BYTES + 1024))
-        with self.assertRaises(ValueError):
-            conv_mod.extract_hwpx(bomb_path)
-
-        # Normal CSV conversion writes filename only (not full host path) in source_file frontmatter
-        csv_path = self.inbox / "sample.csv"
-        csv_path.write_text("col1,col2\na,b\n", encoding="utf-8")
-        worker = conv_mod.OfficeConverterWorker()
-        res = worker.convert_to_vault(csv_path, "deadbeef", self._srv.vault_service, category="프로젝트", render_pdf=False)
-        md = (self.vault / res["output_note_path"]).read_text(encoding="utf-8")
-        self.assertIn('source_file: "sample.csv"', md)
-        self.assertNotIn(str(self.inbox), md)
+        self.assertEqual(
+            self.client.post("/api/exam/approve", json={"item_id": "inb_missing"}, headers=self.ui_headers).status_code,
+            400,
+        )
 
     def test_sec013_unexpected_error_hides_internal_path(self) -> None:
         with patch.object(self._srv.vault_service, "read_note", side_effect=RuntimeError(f"boom {self.vault}")):

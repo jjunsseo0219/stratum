@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Network, Sparkles, Search as SearchIcon } from 'lucide-react';
 import { api } from '../../api/client';
 import { useI18n } from '../../i18n';
-import { useWorkspace } from '../../state/workspaceStore';
+import { useWorkspaceCore } from '../../state/workspaceStore';
 import type { SearchResponse } from '../../types/vault';
 
 export function SearchPanel() {
@@ -16,10 +16,10 @@ export function SearchPanel() {
     setSearchSeedQuery,
     includePast,
     notify,
-  } = useWorkspace();
+  } = useWorkspaceCore();
 
   const [query, setQuery] = useState(searchSeedQuery);
-  const [mode, setMode] = useState<'hybrid' | 'text'>(config?.use_real_rag ? 'hybrid' : 'text');
+  const [mode, setMode] = useState<'hybrid' | 'text'>('hybrid');
   const [category, setCategory] = useState('전체');
   const [useGraph, setUseGraph] = useState(true);
   const [loading, setLoading] = useState(false);
@@ -75,9 +75,10 @@ export function SearchPanel() {
           className={`chip ${mode === 'hybrid' ? 'active' : ''}`}
           onClick={() => setMode(mode === 'hybrid' ? 'text' : 'hybrid')}
           title={
-            config?.use_real_rag
-              ? tx('AI 의미 검색 / 일반 텍스트 검색 전환', 'Toggle semantic / plain text search')
-              : tx('현재 로컬 AI 검색이 연결되지 않아 텍스트 검색으로 동작합니다', 'Local AI search not connected; falls back to text search')
+            tx(
+              '내장 Zero-Model 의미·그래프 하이브리드 검색 (Ollama/API 연결 시 신경망 임베딩 자동 추가)',
+              'Built-in Zero-Model semantic + graph hybrid search (auto-boosts with Ollama/API embeddings when configured)'
+            )
           }
         >
           <Sparkles size={11} />
@@ -119,7 +120,7 @@ export function SearchPanel() {
               {tx('연결된 노트까지 확장 검색', 'Include linked notes')}
             </label>
           ) : (
-            <span style={{ color: 'var(--text-faint)' }}>{tx('빠른 문자열 매칭', 'Fast text matching')}</span>
+            <span style={{ color: 'var(--text-faint)' }}>{data?.engine || 'SQLite FTS5 BM25'}</span>
           )}
           {data && data.results.length > 0 && (
             <button className="chip accent" onClick={highlightIn3D}>
@@ -139,6 +140,12 @@ export function SearchPanel() {
         {!loading && data && data.results.length === 0 && (
           <div style={{ fontSize: 12.5, color: 'var(--text-faint)', textAlign: 'center', padding: 16 }}>
             {tx('검색 결과가 없습니다.', 'No results found.')}
+          </div>
+        )}
+        {!loading && data?.engine && mode === 'hybrid' && (
+          <div style={{ fontSize: 10.5, color: 'var(--text-faint)', padding: '2px 4px 6px' }}>
+            {data.engine}
+            {data.fallback_reason ? ` · ${tx('임베딩 폴백', 'fallback')}` : ''}
           </div>
         )}
         {!loading &&

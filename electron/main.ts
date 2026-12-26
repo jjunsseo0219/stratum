@@ -417,6 +417,18 @@ function findFreePort(preferred: number): Promise<number> {
   });
 }
 
+function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+let backendReadyPromise: Promise<void> | null = null;
+
 async function waitForBackend(url: string, timeoutMs = 20000): Promise<boolean> {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
@@ -426,12 +438,13 @@ async function waitForBackend(url: string, timeoutMs = 20000): Promise<boolean> 
     } catch {
       // retry
     }
-    await new Promise((r) => setTimeout(r, 250));
+    const elapsed = Date.now() - start;
+    await new Promise((r) => setTimeout(r, elapsed < 2000 ? 60 : 150));
   }
   return false;
 }
 
-async function startBackend(): Promise<void> {
+async function spawnBackend(): Promise<{ ready: Promise<void> }> {
   removeRuntimeFile();
   const port = await findFreePort(18765);
   backendBaseUrl = `http://127.0.0.1:${port}`;
@@ -439,7 +452,7 @@ async function startBackend(): Promise<void> {
   agentToken = crypto.randomBytes(24).toString('hex');
 
   const args = ['-m', 'uvicorn', 'server.main:app', '--host', '127.0.0.1', '--port', String(port)];
-  backendProc = spawn(PYTHON_EXE, args, {
+  const proc = spawn(PYTHON_EXE, args, {
     cwd: PROJECT_ROOT,
     env: {
       ...process.env,
@@ -454,31 +467,48 @@ async function startBackend(): Promise<void> {
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
   });
+  backendProc = proc;
 
-  backendProc.stdout?.on('data', (d) => process.stdout.write(`[backend] ${d}`));
-  backendProc.stderr?.on('data', (d) => process.stderr.write(`[backend] ${d}`));
-  backendProc.on('exit', (code) => {
-    backendProc = null;
+  proc.stdout?.on('data', (d) => process.stdout.write(`[backend] ${d}`));
+  proc.stderr?.on('data', (d) => process.stderr.write(`[backend] ${d}`));
+  proc.on('exit', (code) => {
+    if (backendProc === proc) backendProc = null;
     if (!isQuitting && code !== 0) {
       console.error(`Backend exited unexpectedly with code ${code}`);
     }
   });
 
-  const ok = await waitForBackend(backendBaseUrl, 25000);
-  if (!ok) {
-    throw new Error(`Python 로컬 브릿지 서버(${backendBaseUrl}) 응답 시간 초과`);
-  }
-  writeRuntimeFile(backendProc.pid);
+  const url = backendBaseUrl;
+  const ready = (async () => {
+    const ok = await waitForBackend(url, 25000);
+    if (!ok) {
+      throw new Error(`Python 로컬 브릿지 서버(${url}) 응답 시간 초과`);
+    }
+    if (proc.pid) {
+      writeRuntimeFile(proc.pid);
+    }
+  })();
+  return { ready };
+}
+
+async function startBackend(): Promise<void> {
+  const { ready } = await spawnBackend();
+  backendReadyPromise = ready;
+  await ready;
 }
 
 function registerAppProtocol(): void {
+  let cachedRealDist: string | null = null;
   protocol.handle('app', (request) => {
     try {
       const parsed = new URL(request.url);
       if (parsed.hostname !== 'stratum') {
         return new Response('Forbidden', { status: 403 });
       }
-      const realDist = fs.realpathSync(DIST_ROOT);
+      if (!cachedRealDist) {
+        cachedRealDist = fs.realpathSync(DIST_ROOT);
+      }
+      const realDist = cachedRealDist;
       let relPath = decodeURIComponent(parsed.pathname || '/').replace(/^\/+/, '');
       if (!relPath) relPath = 'index.html';
       const candidate = path.resolve(realDist, relPath);
@@ -504,8 +534,8 @@ function installCspHeaders(): void {
       return;
     }
     const csp = IS_DEV
-      ? `default-src 'self' http://127.0.0.1:5173; script-src 'self' 'unsafe-inline' http://127.0.0.1:5173; style-src 'self' 'unsafe-inline' http://127.0.0.1:5173; img-src 'self' ${backendBaseUrl} http://127.0.0.1:5173 data: blob:; font-src 'self' http://127.0.0.1:5173 data:; connect-src 'self' ${backendBaseUrl} http://127.0.0.1:5173 ws://127.0.0.1:5173; frame-src 'self' ${backendBaseUrl} blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`
-      : `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' ${backendBaseUrl} data: blob:; font-src 'self' data:; connect-src 'self' ${backendBaseUrl}; frame-src 'self' ${backendBaseUrl} blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`;
+      ? `default-src 'self' http://127.0.0.1:5173; script-src 'self' 'unsafe-inline' http://127.0.0.1:5173; worker-src 'self' http://127.0.0.1:5173 blob:; style-src 'self' 'unsafe-inline' http://127.0.0.1:5173; img-src 'self' ${backendBaseUrl} http://127.0.0.1:5173 data: blob:; font-src 'self' http://127.0.0.1:5173 data:; connect-src 'self' ${backendBaseUrl} http://127.0.0.1:5173 ws://127.0.0.1:5173; frame-src 'self' ${backendBaseUrl} blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`
+      : `default-src 'self'; script-src 'self'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' ${backendBaseUrl} data: blob:; font-src 'self' data:; connect-src 'self' ${backendBaseUrl}; frame-src 'self' ${backendBaseUrl} blob:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'`;
     callback({
       responseHeaders: {
         ...details.responseHeaders,
@@ -601,8 +631,11 @@ async function createWindow(): Promise<void> {
   }
 }
 
-ipcMain.handle('stratum:get-backend-config', (ev) => {
+ipcMain.handle('stratum:get-backend-config', async (ev) => {
   if (!isTrustedIpcSender(ev)) return null;
+  if (backendReadyPromise) {
+    await backendReadyPromise;
+  }
   return {
     baseUrl: backendBaseUrl,
     token: backendToken,
@@ -732,13 +765,13 @@ ipcMain.handle('stratum:pick-inbox-file', async (ev, pluginId: string) => {
     let dest = path.resolve(realTargetDir, baseName);
     if (fs.existsSync(dest)) {
       const stem = path.basename(baseName, path.extname(baseName));
-      const hash = crypto.createHash('sha256').update(fs.readFileSync(srcReal)).digest('hex').slice(0, 8);
+      const hash = (await computeFileSha256(srcReal)).slice(0, 8);
       dest = path.resolve(realTargetDir, `${stem}_${hash}${path.extname(baseName)}`);
     }
     if (!isWithinRealRoot(realTargetDir, dest)) {
       return { ok: false, error: '대상 경로가 유효하지 않습니다.' };
     }
-    fs.copyFileSync(srcReal, dest);
+    await fs.promises.copyFile(srcReal, dest);
     return { ok: true, inboxPath: dest, filename: path.basename(dest) };
   } catch (err) {
     return { ok: false, error: `파일 스테이징 실패: ${String(err)}` };
@@ -764,9 +797,10 @@ app.whenReady().then(async () => {
     if (!IS_DEV) {
       registerAppProtocol();
     }
-    await startBackend();
+    const { ready } = await spawnBackend();
+    backendReadyPromise = ready;
     installCspHeaders();
-    await createWindow();
+    await Promise.all([createWindow(), backendReadyPromise]);
   } catch (err) {
     dialog.showErrorBox('Stratum 시작 오류', String(err));
     stopBackend();

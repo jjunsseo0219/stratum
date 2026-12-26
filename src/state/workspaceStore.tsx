@@ -10,6 +10,7 @@ import type {
   PaletteId,
   PaneLeaf,
   PaneNode,
+  PluginManifestSummary,
   RightPanelMode,
   SyncStatus,
   TabKind,
@@ -205,8 +206,12 @@ interface WorkspaceContextValue {
   queuedInboxCount: number;
   automationEnabled: boolean;
   setAutomationEnabled: (v: boolean) => void;
+  plugins: PluginManifestSummary[];
+  refreshPlugins: () => Promise<void>;
   enabledPlugins: Record<string, boolean>;
   isPluginEnabled: (id: string) => boolean;
+  hasUiContribution: (slotKey: string) => boolean;
+  hasInboxContribution: (inboxKey: string) => boolean;
   setPluginEnabledLocal: (id: string, enabled: boolean) => void;
 
   graphHighlightPaths: string[];
@@ -236,7 +241,27 @@ interface WorkspaceContextValue {
   dismissToast: (id: string) => void;
 }
 
-const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+function extractGraphSignature(content: string): string {
+  const fmMatch = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  const fm = fmMatch ? fmMatch[1] : '';
+  const body = fmMatch ? content.slice(fmMatch[0].length) : content;
+  const h1Match = body.match(/^#\s+(.+?)\s*$/m);
+  const h1 = h1Match ? h1Match[1].trim() : '';
+  const links = Array.from(new Set(Array.from(body.matchAll(/\[\[([^\]|#]+)/g), (m) => m[1].trim().toLowerCase()))).sort();
+  const tags = Array.from(
+    new Set(Array.from(body.matchAll(/(?:^|\s)#([^\s#\[\],.;:!?()]+)/g), (m) => m[1].trim().toLowerCase()))
+  ).sort();
+  return `${fm}\x00${h1}\x00${links.join('\x01')}\x00${tags.join('\x01')}`;
+}
+
+function hasGraphRelevantChange(prevContent: string, nextContent: string): boolean {
+  return extractGraphSignature(prevContent) !== extractGraphSignature(nextContent);
+}
+
+type WorkspaceCoreContextValue = Omit<WorkspaceContextValue, 'buffers'>;
+
+const WorkspaceCoreContext = createContext<WorkspaceCoreContextValue | null>(null);
+const NoteBuffersContext = createContext<Record<string, NoteBufferState>>({});
 
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const initialLeaf = useMemo(() => createEmptyLeaf(), []);
@@ -341,6 +366,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [rootPane, setRootPane] = useState<PaneNode>(initialLeaf);
   const [activePaneId, setActivePaneId] = useState<string>(initialLeaf.id);
   const [buffers, setBuffers] = useState<Record<string, NoteBufferState>>({});
+  const buffersRef = useRef<Record<string, NoteBufferState>>(buffers);
+  buffersRef.current = buffers;
   const [graphHighlightPaths, setGraphHighlightPaths] = useState<string[]>([]);
   const [graphVersion, setGraphVersion] = useState(0);
   const [searchSeedQuery, setSearchSeedQuery] = useState('');
@@ -414,13 +441,48 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [handoffVersion, setHandoffVersion] = useState(0);
   const [queuedInboxCount, setQueuedInboxCount] = useState(0);
   const [automationEnabled, setAutomationEnabled] = useState(true);
+  const [plugins, setPlugins] = useState<PluginManifestSummary[]>([]);
   const [enabledPlugins, setEnabledPlugins] = useState<Record<string, boolean>>({});
+  const refreshPlugins = useCallback(async () => {
+    try {
+      const res = await api.plugins();
+      const list = res.plugins || [];
+      setPlugins(list);
+      const map: Record<string, boolean> = {};
+      for (const p of list) {
+        map[p.id] = Boolean(p.valid && p.enabled);
+      }
+      setEnabledPlugins(map);
+    } catch {
+      // keep existing visibility if plugins endpoint is unavailable
+    }
+  }, []);
   const isPluginEnabled = useCallback(
-    (id: string) => enabledPlugins[id] ?? true,
+    (id: string) => enabledPlugins[id] ?? false,
     [enabledPlugins]
+  );
+  const hasUiContribution = useCallback(
+    (slotKey: string) =>
+      plugins.some((p) => {
+        if (!p.valid || !(enabledPlugins[p.id] ?? p.enabled)) return false;
+        const ui = (p.contributes as { ui?: unknown } | undefined)?.ui;
+        return Array.isArray(ui) && ui.includes(slotKey);
+      }),
+    [plugins, enabledPlugins]
+  );
+  const hasInboxContribution = useCallback(
+    (inboxKey: string) =>
+      plugins.some((p) => {
+        if (!p.valid || !(enabledPlugins[p.id] ?? p.enabled)) return false;
+        const inbox = (p.contributes as { inbox?: unknown } | undefined)?.inbox;
+        if (Array.isArray(inbox) && inbox.includes(inboxKey)) return true;
+        return p.inbox_config?.subdir === inboxKey;
+      }),
+    [plugins, enabledPlugins]
   );
   const setPluginEnabledLocal = useCallback((id: string, enabled: boolean) => {
     setEnabledPlugins((prev) => ({ ...prev, [id]: enabled }));
+    setPlugins((prev) => prev.map((p) => (p.id === id ? { ...p, enabled } : p)));
   }, []);
   const [jumpRequest, setJumpRequest] = useState<{ path: string; line: number; nonce: number } | null>(null);
   const [editorInsertRequest, setEditorInsertRequest] = useState<{ path: string; text: string; nonce: number } | null>(null);
@@ -596,25 +658,55 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (prevTimer) window.clearTimeout(prevTimer);
     saveTimers.current[path] = window.setTimeout(async () => {
       delete saveTimers.current[path];
+      const prevDetail = buffersRef.current[path]?.detail;
+      const graphChanged = !prevDetail || hasGraphRelevantChange(prevDetail.content, nextContent);
       setBuffers((prev) => (prev[path] ? { ...prev, [path]: { ...prev[path], saving: true } } : prev));
       try {
         const res = await api.saveNote(path, nextContent, true);
-        const fresh = await api.readNote(path);
-        setBuffers((prev) => {
-          const cur = prev[path];
-          if (!cur) return prev;
-          return {
-            ...prev,
-            [path]: {
-              ...cur,
-              detail: fresh,
-              dirty: cur.draft !== nextContent,
-              saving: false,
-              lastSavedAt: res.mtime_str,
-            },
-          };
-        });
-        setGraphVersion((v) => v + 1);
+        if (graphChanged) {
+          const fresh = await api.readNote(path);
+          setBuffers((prev) => {
+            const cur = prev[path];
+            if (!cur) return prev;
+            return {
+              ...prev,
+              [path]: {
+                ...cur,
+                detail: fresh,
+                dirty: cur.draft !== nextContent,
+                saving: false,
+                lastSavedAt: res.mtime_str,
+              },
+            };
+          });
+          setGraphVersion((v) => v + 1);
+        } else {
+          const fmMatch = nextContent.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/);
+          const nextBody = fmMatch ? nextContent.slice(fmMatch[0].length) : nextContent;
+          const wordCount = nextBody.trim() ? nextBody.trim().split(/\s+/).length : 0;
+          setBuffers((prev) => {
+            const cur = prev[path];
+            if (!cur) return prev;
+            return {
+              ...prev,
+              [path]: {
+                ...cur,
+                detail: {
+                  ...cur.detail,
+                  content: nextContent,
+                  body: nextBody,
+                  word_count: wordCount,
+                  char_count: nextBody.length,
+                  mtime: res.mtime,
+                  mtime_str: res.mtime_str,
+                },
+                dirty: cur.draft !== nextContent,
+                saving: false,
+                lastSavedAt: res.mtime_str,
+              },
+            };
+          });
+        }
       } catch (err) {
         setBuffers((prev) => (prev[path] ? { ...prev, [path]: { ...prev[path], saving: false } } : prev));
         notify(`자동 저장 실패: ${String(err)}`, 'error');
@@ -639,8 +731,10 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           .plugins()
           .then((res) => {
             if (!mounted) return;
+            const list = res.plugins || [];
+            setPlugins(list);
             const map: Record<string, boolean> = {};
-            for (const p of res.plugins || []) {
+            for (const p of list) {
               map[p.id] = Boolean(p.valid && p.enabled);
             }
             setEnabledPlugins(map);
@@ -1416,109 +1510,214 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener('keydown', onKey);
   }, [activeNotePath, activePane.id, activeTab, closeTab, createNewNote, cycleTab, forceSaveNote, navigateHistory, notify, openGraph3D, setTabViewMode, splitPane]);
 
-  const value: WorkspaceContextValue = {
-    config,
-    tree,
-    files,
-    theme,
-    setTheme,
-    palette,
-    setPalette,
-    readableLineLength,
-    setReadableLineLength,
-    includePast,
-    setIncludePast,
-    leftOpen,
-    setLeftOpen,
-    leftMode,
-    setLeftMode,
-    leftWidth,
-    setLeftWidth,
-    rightOpen,
-    setRightOpen,
-    rightMode,
-    setRightMode,
-    rightWidth,
-    setRightWidth,
-    rootPane,
-    activePaneId,
-    setActivePaneId,
-    activeTab,
-    activeNotePath,
-    inspectedNotePath,
-    openFile,
-    openSplitPair,
-    openWikilink,
-    openGraph3D,
-    openKanban,
-    openChronicle,
-    closeTab,
-    moveTab,
-    activateTab,
-    cycleTab,
-    setTabViewMode,
-    splitPane,
-    resizeSplit,
-    navigateHistory,
-    jumpToLine,
-    jumpRequest,
-    buffers,
-    loadNote,
-    updateNoteDraft,
-    forceSaveNote,
-    insertTextIntoActiveEditor,
-    editorInsertRequest,
-    createNewNote,
-    renameVaultEntry,
-    deleteVaultEntry,
-    archiveVaultNote,
-    refreshTree,
-    refreshGitStatus,
-    gitStatus,
-    syncStatus,
-    pendingProposalsCount,
-    refreshProposalsCount,
-    reviewExamsCount,
-    refreshReviewExamsCount,
-    reviewHandoffsCount,
-    refreshReviewHandoffsCount,
-    handoffVersion,
-    queuedInboxCount,
-    automationEnabled,
-    setAutomationEnabled,
-    enabledPlugins,
-    isPluginEnabled,
-    setPluginEnabledLocal,
-    graphHighlightPaths,
-    setGraphHighlightPaths,
-    graphVersion,
-    searchSeedQuery,
-    setSearchSeedQuery,
-    modal,
-    setModal,
-    proposalSection,
-    setProposalSection,
-    openReviewModal,
-    dialogState,
-    resolveDialog,
-    requestInput,
-    requestConfirm,
-    timelineTarget,
-    setTimelineTarget,
-    hoverPreview,
-    setHoverPreview,
-    scheduleCloseHoverPreview,
-    cancelCloseHoverPreview,
-    toasts,
-    notify,
-    dismissToast,
-  };
+  const coreValue = useMemo<WorkspaceCoreContextValue>(
+    () => ({
+      config,
+      tree,
+      files,
+      theme,
+      setTheme,
+      palette,
+      setPalette,
+      readableLineLength,
+      setReadableLineLength,
+      includePast,
+      setIncludePast,
+      leftOpen,
+      setLeftOpen,
+      leftMode,
+      setLeftMode,
+      leftWidth,
+      setLeftWidth,
+      rightOpen,
+      setRightOpen,
+      rightMode,
+      setRightMode,
+      rightWidth,
+      setRightWidth,
+      rootPane,
+      activePaneId,
+      setActivePaneId,
+      activeTab,
+      activeNotePath,
+      inspectedNotePath,
+      openFile,
+      openSplitPair,
+      openWikilink,
+      openGraph3D,
+      openKanban,
+      openChronicle,
+      closeTab,
+      moveTab,
+      activateTab,
+      cycleTab,
+      setTabViewMode,
+      splitPane,
+      resizeSplit,
+      navigateHistory,
+      jumpToLine,
+      jumpRequest,
+      loadNote,
+      updateNoteDraft,
+      forceSaveNote,
+      insertTextIntoActiveEditor,
+      editorInsertRequest,
+      createNewNote,
+      renameVaultEntry,
+      deleteVaultEntry,
+      archiveVaultNote,
+      refreshTree,
+      refreshGitStatus,
+      gitStatus,
+      syncStatus,
+      pendingProposalsCount,
+      refreshProposalsCount,
+      reviewExamsCount,
+      refreshReviewExamsCount,
+      reviewHandoffsCount,
+      refreshReviewHandoffsCount,
+      handoffVersion,
+      queuedInboxCount,
+      automationEnabled,
+      setAutomationEnabled,
+      plugins,
+      refreshPlugins,
+      enabledPlugins,
+      isPluginEnabled,
+      hasUiContribution,
+      hasInboxContribution,
+      setPluginEnabledLocal,
+      graphHighlightPaths,
+      setGraphHighlightPaths,
+      graphVersion,
+      searchSeedQuery,
+      setSearchSeedQuery,
+      modal,
+      setModal,
+      proposalSection,
+      setProposalSection,
+      openReviewModal,
+      dialogState,
+      resolveDialog,
+      requestInput,
+      requestConfirm,
+      timelineTarget,
+      setTimelineTarget,
+      hoverPreview,
+      setHoverPreview,
+      scheduleCloseHoverPreview,
+      cancelCloseHoverPreview,
+      toasts,
+      notify,
+      dismissToast,
+    }),
+    [
+      config,
+      tree,
+      files,
+      theme,
+      setTheme,
+      palette,
+      setPalette,
+      readableLineLength,
+      setReadableLineLength,
+      includePast,
+      setIncludePast,
+      leftOpen,
+      leftMode,
+      leftWidth,
+      rightOpen,
+      rightMode,
+      rightWidth,
+      rootPane,
+      activePaneId,
+      activeTab,
+      activeNotePath,
+      inspectedNotePath,
+      openFile,
+      openSplitPair,
+      openWikilink,
+      openGraph3D,
+      openKanban,
+      openChronicle,
+      closeTab,
+      moveTab,
+      activateTab,
+      cycleTab,
+      setTabViewMode,
+      splitPane,
+      resizeSplit,
+      navigateHistory,
+      jumpToLine,
+      jumpRequest,
+      loadNote,
+      updateNoteDraft,
+      forceSaveNote,
+      insertTextIntoActiveEditor,
+      editorInsertRequest,
+      createNewNote,
+      renameVaultEntry,
+      deleteVaultEntry,
+      archiveVaultNote,
+      refreshTree,
+      refreshGitStatus,
+      gitStatus,
+      syncStatus,
+      pendingProposalsCount,
+      refreshProposalsCount,
+      reviewExamsCount,
+      refreshReviewExamsCount,
+      reviewHandoffsCount,
+      refreshReviewHandoffsCount,
+      handoffVersion,
+      queuedInboxCount,
+      automationEnabled,
+      plugins,
+      refreshPlugins,
+      enabledPlugins,
+      isPluginEnabled,
+      hasUiContribution,
+      hasInboxContribution,
+      setPluginEnabledLocal,
+      graphHighlightPaths,
+      graphVersion,
+      searchSeedQuery,
+      modal,
+      proposalSection,
+      openReviewModal,
+      dialogState,
+      resolveDialog,
+      requestInput,
+      requestConfirm,
+      timelineTarget,
+      hoverPreview,
+      scheduleCloseHoverPreview,
+      cancelCloseHoverPreview,
+      toasts,
+      notify,
+      dismissToast,
+    ]
+  );
 
-  return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;
+  return (
+    <WorkspaceCoreContext.Provider value={coreValue}>
+      <NoteBuffersContext.Provider value={buffers}>{children}</NoteBuffersContext.Provider>
+    </WorkspaceCoreContext.Provider>
+  );
+}
+
+export function useWorkspaceCore(): WorkspaceCoreContextValue {
+  const ctx = useContext(WorkspaceCoreContext);
+  if (!ctx) throw new Error('useWorkspaceCore must be used inside WorkspaceProvider');
+  return ctx;
+}
+
+export function useNoteBuffers(): Record<string, NoteBufferState> {
+  return useContext(NoteBuffersContext);
 }
 
 export function useWorkspace(): WorkspaceContextValue {
-  const ctx = useContext(WorkspaceContext);
-  if (!ctx) throw new Error('useWorkspace must be used inside WorkspaceProvider');
-  return ctx;
+  const core = useWorkspaceCore();
+  const buffers = useNoteBuffers();
+  return useMemo(() => ({ ...core, buffers }), [core, buffers]);
 }

@@ -26,12 +26,10 @@ from . import config, onboarding
 from .automation_service import AutomationService
 from .chat_service import ChatService
 from .chronicle_service import ChronicleService
-from .exam_service import ExamService
 from .graph_bridge import GraphBridge
-from .handoff_service import HandoffService
 from .inbox_service import InboxService
-from .office_service import OfficeService
 from .plugin_loader import PluginLoader
+from .plugin_runtime import PluginContext, PluginRuntime
 from .proposals import ConflictError, ProposalStore
 from .rag_bridge import RagBridge
 from .vault_service import VaultService, VaultWatcher
@@ -61,24 +59,14 @@ rag_bridge = RagBridge(vault_service)
 graph_bridge = GraphBridge(vault_service)
 plugin_loader = PluginLoader()
 proposal_store = ProposalStore(vault_service)
-inbox_service = InboxService()
+inbox_service = InboxService(plugin_loader=plugin_loader)
 chat_service = ChatService(rag_bridge, plugin_loader)
-exam_service = ExamService(vault_service, rag_bridge, inbox_service, plugin_loader, chat_service)
-handoff_service = HandoffService(plugin_loader)
-office_service = OfficeService(vault_service, inbox_service, plugin_loader)
-vault_watcher = VaultWatcher(vault_service, interval=1.5)
-chronicle_service = ChronicleService(vault_service, graph_bridge)
-automation_service = AutomationService(
-    vault_service=vault_service,
-    rag_bridge=rag_bridge,
-    graph_bridge=graph_bridge,
-    plugin_loader=plugin_loader,
-    proposal_store=proposal_store,
-    inbox_service=inbox_service,
-    exam_service=exam_service,
-    office_service=office_service,
-    vault_watcher=vault_watcher,
+vault_watcher = VaultWatcher(
+    vault_service,
+    interval=1.5,
+    on_change=rag_bridge.search_index.mark_dirty,
 )
+chronicle_service = ChronicleService(vault_service, graph_bridge)
 
 
 def _check_auth(
@@ -159,21 +147,47 @@ async def _json_body(request: Request) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+plugin_runtime = PluginRuntime(
+    PluginContext(
+        config=config,
+        vault_service=vault_service,
+        rag_bridge=rag_bridge,
+        graph_bridge=graph_bridge,
+        inbox_service=inbox_service,
+        plugin_loader=plugin_loader,
+        chat_service=chat_service,
+        vault_watcher=vault_watcher,
+        check_auth=_check_auth,
+        json_body=_json_body,
+        err=_err,
+    )
+)
+automation_service = AutomationService(
+    vault_service=vault_service,
+    rag_bridge=rag_bridge,
+    graph_bridge=graph_bridge,
+    plugin_loader=plugin_loader,
+    proposal_store=proposal_store,
+    inbox_service=inbox_service,
+    vault_watcher=vault_watcher,
+    plugin_runtime=plugin_runtime,
+)
+
+
 async def api_health(request: Request) -> Response:
     return JSONResponse({"status": "ok", "app": "stratum"})
 
 
-async def api_status(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=True)) is not None:
-        return denied
-    pending_count = await asyncio.to_thread(lambda: len(proposal_store.list_proposals("pending")))
-    queued_inbox = await asyncio.to_thread(lambda: len(inbox_service.list_items("queued")))
-    review_exams = await asyncio.to_thread(
-        lambda: len(inbox_service.list_items("review_needed", "exam-analyzer"))
-    )
-    review_handoffs = await asyncio.to_thread(handoff_service.count_review_needed)
-    auto_status = await asyncio.to_thread(lambda: automation_service.get_config())
-    payload: dict[str, Any] = {
+def _gather_status() -> dict[str, Any]:
+    pending_count = len(proposal_store.list_proposals("pending"))
+    queued_inbox = len(inbox_service.list_items("queued"))
+    plugin_metrics = plugin_runtime.collect_status_metrics()
+    review_exams = int(plugin_metrics.get("review_exams", 0) or 0)
+    review_handoffs = int(plugin_metrics.get("review_handoffs", 0) or 0)
+    auto_cfg = automation_service.get_config()
+    auto_last = automation_service.status(limit=1).get("last_run_at", "")
+    sync_status = rag_bridge.get_sync_status()
+    return {
         "status": "ok",
         "app": "stratum",
         "vault_exists": config.VAULT_ROOT.exists(),
@@ -182,12 +196,18 @@ async def api_status(request: Request) -> Response:
         "review_exams": review_exams,
         "review_handoffs": review_handoffs,
         "automation": {
-            "enabled": bool(auto_status.get("enabled", True)),
+            "enabled": bool(auto_cfg.get("enabled", True)),
             "worker_running": automation_service.is_running(),
-            "last_run_at": automation_service.status(limit=1).get("last_run_at", ""),
+            "last_run_at": auto_last,
         },
-        "sync": rag_bridge.get_sync_status(),
+        "sync": sync_status,
     }
+
+
+async def api_status(request: Request) -> Response:
+    if (denied := _check_auth(request, allow_agent=True)) is not None:
+        return denied
+    payload = await asyncio.to_thread(_gather_status)
     if getattr(request.state, "auth_scope", "") == "ui":
         payload["vault_root"] = str(config.VAULT_ROOT)
     return JSONResponse(payload)
@@ -210,7 +230,7 @@ async def api_auth_ticket(request: Request) -> Response:
 async def api_config(request: Request) -> Response:
     if (denied := _check_auth(request, allow_agent=True)) is not None:
         return denied
-    data = vault_service.load_obsidian_config()
+    data = await asyncio.to_thread(vault_service.load_obsidian_config)
     if getattr(request.state, "auth_scope", "") != "ui":
         data = {k: v for k, v in data.items() if k != "vault_root"}
     return JSONResponse(data)
@@ -250,8 +270,11 @@ async def api_note_save(request: Request) -> Response:
         content = str(body.get("content") if body.get("content") is not None else "")
         record_recovery = bool(body.get("record_recovery", True))
         res = await asyncio.to_thread(vault_service.save_note, rel, content, record_recovery)
-        graph_bridge.invalidate()
-        rag_bridge.schedule_incremental_sync(res["path"])
+        if "mtime_ns" in res:
+            vault_watcher.mark_internal_mtime(res["path"], res["mtime_ns"])
+        if res.get("graph_dirty", True):
+            graph_bridge.invalidate()
+        await asyncio.to_thread(rag_bridge.schedule_incremental_sync, res["path"])
         return JSONResponse(res)
     except _UnsupportedMediaTypeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=415)
@@ -269,8 +292,10 @@ async def api_note_create(request: Request) -> Response:
         rel = str(body.get("path") or "")
         content = str(body.get("content") or "")
         res = await asyncio.to_thread(vault_service.create_note, rel, content)
+        if "mtime_ns" in res:
+            vault_watcher.mark_internal_mtime(res["path"], res["mtime_ns"])
         graph_bridge.invalidate()
-        rag_bridge.schedule_incremental_sync(res["path"])
+        await asyncio.to_thread(rag_bridge.schedule_incremental_sync, res["path"])
         vault_watcher.broadcast("vault_changed", {"added": [res["path"]], "removed": [], "modified": []})
         return JSONResponse(res)
     except _UnsupportedMediaTypeError as exc:
@@ -310,9 +335,9 @@ async def api_entry_rename(request: Request) -> Response:
         update_links = bool(body.get("update_links", True))
         res = await asyncio.to_thread(vault_service.rename_entry, old_rel, new_rel, update_links)
         graph_bridge.invalidate()
-        rag_bridge.schedule_incremental_sync(res["new_path"])
+        await asyncio.to_thread(rag_bridge.schedule_incremental_sync, res["new_path"])
         for u in res.get("updated_links_files", []):
-            rag_bridge.schedule_incremental_sync(u)
+            await asyncio.to_thread(rag_bridge.schedule_incremental_sync, u)
         vault_watcher.broadcast(
             "vault_changed",
             {"added": [res["new_path"]], "removed": [res["old_path"]], "modified": res.get("updated_links_files", [])},
@@ -429,6 +454,41 @@ async def api_search(request: Request) -> Response:
         rag_bridge.search_notes, q, mode, category, top_k, use_graph, include_past
     )
     return JSONResponse(data)
+
+
+async def api_search_config_get(request: Request) -> Response:
+    if (denied := _check_auth(request, allow_agent=True)) is not None:
+        return denied
+    include_base_url = getattr(request.state, "auth_scope", "") == "ui"
+    data = await asyncio.to_thread(rag_bridge.search_index.get_public_config, include_base_url=include_base_url)
+    return JSONResponse(data)
+
+
+async def api_search_config_update(request: Request) -> Response:
+    if (denied := _check_auth(request, allow_agent=False)) is not None:
+        return denied
+    try:
+        body = await _json_body(request)
+        updated = await asyncio.to_thread(rag_bridge.search_index.update_config, body)
+        return JSONResponse({"ok": True, **updated})
+    except _UnsupportedMediaTypeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=415)
+    except Exception as exc:
+        return _err(exc, 400)
+
+
+async def api_search_reindex(request: Request) -> Response:
+    if (denied := _check_auth(request, allow_agent=False)) is not None:
+        return denied
+    try:
+        body = await _json_body(request)
+        embed = bool(body.get("embed", False))
+        res = await asyncio.to_thread(rag_bridge.search_index.reindex, embed=embed)
+        return JSONResponse(res)
+    except _UnsupportedMediaTypeError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=415)
+    except Exception as exc:
+        return _err(exc, 400)
 
 
 async def api_related(request: Request) -> Response:
@@ -596,12 +656,90 @@ async def api_plugins_list(request: Request) -> Response:
         return denied
     plugins = await asyncio.to_thread(plugin_loader.list_plugins)
     if getattr(request.state, "auth_scope", "") == "ui":
-        payload: dict[str, Any] = {"plugins": plugins, "plugins_dir": str(config.PLUGINS_DIR)}
+        payload: dict[str, Any] = {
+            "plugins": plugins,
+            "plugins_dir": str(config.PLUGINS_DIR),
+            "user_plugins_dir": str(config.USER_PLUGINS_DIR),
+        }
     else:
         payload = {
-            "plugins": [{k: v for k, v in p.items() if k != "manifest_path"} for p in plugins]
+            "plugins": [
+                {k: v for k, v in p.items() if k not in ("manifest_path", "plugin_dir")}
+                for p in plugins
+            ]
         }
     return JSONResponse(payload)
+
+
+def _reset_plugin_workers() -> None:
+    plugin_runtime.invalidate()
+
+
+MAX_PLUGIN_ZIP_BYTES = 30 * 1024 * 1024
+
+
+async def api_plugin_install(request: Request) -> Response:
+    if (denied := _check_auth(request, allow_agent=False)) is not None:
+        return denied
+    raw_len = request.headers.get("content-length")
+    if raw_len and raw_len.isdigit() and int(raw_len) > MAX_PLUGIN_ZIP_BYTES + (1024 * 1024):
+        return JSONResponse({"error": "Plugin archive too large (max 30MB)"}, status_code=413)
+    tmp_path: Path | None = None
+    try:
+        form = await request.form()
+        upload = form.get("file")
+        if upload is None or not hasattr(upload, "read"):
+            return JSONResponse({"error": "file field is required"}, status_code=400)
+        filename = str(getattr(upload, "filename", "") or "")
+        if not filename.lower().endswith(".zip"):
+            return JSONResponse({"error": "Only .zip plugin archives are supported"}, status_code=400)
+
+        fd, tmp_name = tempfile.mkstemp(prefix="stratum_plugin_upload_", suffix=".zip")
+        tmp_path = Path(tmp_name)
+        total = 0
+        try:
+            with os.fdopen(fd, "wb") as out_f:
+                while True:
+                    chunk = await upload.read(65536)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_PLUGIN_ZIP_BYTES:
+                        raise OverflowError("Plugin archive too large (max 30MB)")
+                    out_f.write(chunk)
+        finally:
+            try:
+                await upload.close()
+            except Exception:
+                pass
+
+        res = await asyncio.to_thread(plugin_loader.install_plugin_from_zip, tmp_path)
+        _reset_plugin_workers()
+        return JSONResponse({"ok": True, "plugin": res}, status_code=201)
+    except OverflowError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=413)
+    except Exception as exc:
+        return _err(exc, 400)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+async def api_plugin_uninstall(request: Request) -> Response:
+    if (denied := _check_auth(request, allow_agent=False)) is not None:
+        return denied
+    plugin_id = request.path_params.get("plugin_id", "")
+    try:
+        res = await asyncio.to_thread(plugin_loader.uninstall_plugin, plugin_id)
+        _reset_plugin_workers()
+        return JSONResponse(res)
+    except FileNotFoundError as exc:
+        return _err(exc, 404)
+    except Exception as exc:
+        return _err(exc, 400)
 
 
 async def api_plugin_toggle(request: Request) -> Response:
@@ -613,6 +751,7 @@ async def api_plugin_toggle(request: Request) -> Response:
         if "enabled" not in body or not isinstance(body["enabled"], bool):
             return JSONResponse({"error": "enabled (boolean) is required"}, status_code=400)
         res = await asyncio.to_thread(plugin_loader.set_enabled, plugin_id, body["enabled"])
+        _reset_plugin_workers()
         return JSONResponse({"ok": True, "plugin": res})
     except _UnsupportedMediaTypeError as exc:
         return JSONResponse({"error": str(exc)}, status_code=415)
@@ -701,8 +840,11 @@ async def api_proposal_accept(request: Request) -> Response:
         )
         summary = res["proposal"]
         rel = summary["path"]
+        save_res = res.get("save") or {}
+        if "mtime_ns" in save_res:
+            vault_watcher.mark_internal_mtime(rel, save_res["mtime_ns"])
         graph_bridge.invalidate()
-        rag_bridge.schedule_incremental_sync(rel)
+        await asyncio.to_thread(rag_bridge.schedule_incremental_sync, rel)
         vault_watcher.broadcast("proposal_updated", summary)
         vault_watcher.broadcast("vault_changed", {"added": [], "removed": [], "modified": [rel]})
         return JSONResponse({"ok": True, **res})
@@ -770,8 +912,11 @@ async def api_proposal_batch(request: Request) -> Response:
                         None,
                     )
                     summary = res["proposal"]
+                    save_res = res.get("save") or {}
+                    if "mtime_ns" in save_res:
+                        vault_watcher.mark_internal_mtime(summary["path"], save_res["mtime_ns"])
                     modified_paths.append(summary["path"])
-                    rag_bridge.schedule_incremental_sync(summary["path"])
+                    await asyncio.to_thread(rag_bridge.schedule_incremental_sync, summary["path"])
                     vault_watcher.broadcast("proposal_updated", summary)
                 else:
                     res = await asyncio.to_thread(proposal_store.reject_proposal, pid, note)
@@ -1029,234 +1174,8 @@ async def api_chat_stream(request: Request) -> Response:
     return EventSourceResponse(event_gen())
 
 
-async def api_exam_scan(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=True)) is not None:
-        return denied
-    try:
-        res = await asyncio.to_thread(exam_service.scan_inbox)
-        for item in res.get("added", []):
-            vault_watcher.broadcast("inbox_submitted", item)
-        return JSONResponse({"ok": True, **res})
-    except PermissionError as exc:
-        return _err(exc, 403)
-    except Exception as exc:
-        return _err(exc, 400)
-
-
-async def api_exam_analyze(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=True)) is not None:
-        return denied
-    try:
-        body = await _json_body(request)
-        item_id = str(body.get("item_id") or "").strip()
-        file_path = str(body.get("file_path") or "").strip()
-        dpi = int(body.get("dpi") or 165)
-        jpeg_quality = int(body.get("jpeg_quality") or 75)
-
-        allow_cli = getattr(request.state, "auth_scope", "") == "ui"
-        if item_id:
-            res = await asyncio.to_thread(
-                exam_service.analyze_item, item_id, dpi, jpeg_quality, allow_cli
-            )
-        elif file_path:
-            res = await asyncio.to_thread(
-                exam_service.submit_and_analyze, file_path, dpi, jpeg_quality, allow_cli
-            )
-        else:
-            return JSONResponse({"error": "item_id 또는 file_path가 필요합니다."}, status_code=400)
-
-        item = res["item"]
-        note_path = str(item.get("output_note_path") or "")
-        pdf_path = str(item.get("compressed_pdf_path") or "")
-        if res.get("analysis") and note_path:
-            graph_bridge.invalidate()
-            rag_bridge.schedule_incremental_sync(note_path)
-            vault_watcher.broadcast("exam_analyzed", item)
-            vault_watcher.broadcast(
-                "vault_changed",
-                {"added": [p for p in (note_path, pdf_path) if p], "removed": [], "modified": []},
-            )
-        return JSONResponse(res)
-    except _UnsupportedMediaTypeError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=415)
-    except FileNotFoundError as exc:
-        return _err(exc, 404)
-    except PermissionError as exc:
-        return _err(exc, 403)
-    except Exception as exc:
-        return _err(exc, 400)
-
-
-async def api_exam_approve(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=False)) is not None:
-        return denied
-    try:
-        body = await _json_body(request)
-        item_id = str(body.get("item_id") or "").strip()
-        if not item_id:
-            return JSONResponse({"error": "item_id가 필요합니다."}, status_code=400)
-        res = await asyncio.to_thread(exam_service.approve_item, item_id)
-        note_path = str(res.get("note_path") or "")
-        if note_path:
-            graph_bridge.invalidate()
-            rag_bridge.schedule_incremental_sync(note_path)
-            vault_watcher.broadcast("vault_changed", {"added": [], "removed": [], "modified": [note_path]})
-        vault_watcher.broadcast("exam_updated", res["item"])
-        return JSONResponse(res)
-    except _UnsupportedMediaTypeError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=415)
-    except FileNotFoundError as exc:
-        return _err(exc, 404)
-    except PermissionError as exc:
-        return _err(exc, 403)
-    except Exception as exc:
-        return _err(exc, 400)
-
-
-async def api_handoff_cards_list(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=True)) is not None:
-        return denied
-    status = request.query_params.get("status", "")
-    assignee = request.query_params.get("assignee", "")
-    area = request.query_params.get("area", "")
-    try:
-        cards = await asyncio.to_thread(handoff_service.list_cards, status, assignee, area)
-        review_count = (
-            len(cards)
-            if status == "확인 필요" and not assignee and not area
-            else await asyncio.to_thread(handoff_service.count_review_needed)
-        )
-        if getattr(request.state, "auth_scope", "") == "ui":
-            payload: dict[str, Any] = {
-                "cards": cards,
-                "review_count": review_count,
-                "handoff_dir": str(config.HANDOFF_DIR),
-                "schema": handoff_service.schema(),
-            }
-        else:
-            payload = {
-                "cards": [{k: v for k, v in c.items() if k != "file_path"} for c in cards],
-                "review_count": review_count,
-                "schema": handoff_service.schema(),
-            }
-        return JSONResponse(payload)
-    except PermissionError as exc:
-        return _err(exc, 403)
-    except Exception as exc:
-        return _err(exc, 400)
-
-
-async def api_handoff_card_create(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=True)) is not None:
-        return denied
-    try:
-        body = await _json_body(request)
-        card = await asyncio.to_thread(handoff_service.create_card, body)
-        vault_watcher.broadcast("handoff_changed", {"action": "created", "card": card})
-        return JSONResponse({"ok": True, "card": card}, status_code=201)
-    except _UnsupportedMediaTypeError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=415)
-    except PermissionError as exc:
-        return _err(exc, 403)
-    except Exception as exc:
-        return _err(exc, 400)
-
-
-async def api_handoff_card_update(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=True)) is not None:
-        return denied
-    card_id = request.path_params.get("card_id", "")
-    try:
-        body = await _json_body(request)
-        card = await asyncio.to_thread(handoff_service.update_card, card_id, body)
-        vault_watcher.broadcast("handoff_changed", {"action": "updated", "card": card})
-        return JSONResponse({"ok": True, "card": card})
-    except _UnsupportedMediaTypeError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=415)
-    except FileNotFoundError as exc:
-        return _err(exc, 404)
-    except PermissionError as exc:
-        return _err(exc, 403)
-    except Exception as exc:
-        return _err(exc, 400)
-
-
-async def api_handoff_card_delete(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=False)) is not None:
-        return denied
-    card_id = request.path_params.get("card_id", "")
-    try:
-        res = await asyncio.to_thread(handoff_service.delete_card, card_id)
-        vault_watcher.broadcast("handoff_changed", {"action": "deleted", "id": card_id})
-        return JSONResponse(res)
-    except FileNotFoundError as exc:
-        return _err(exc, 404)
-    except PermissionError as exc:
-        return _err(exc, 403)
-    except Exception as exc:
-        return _err(exc, 400)
-
-
-async def api_office_health(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=True)) is not None:
-        return denied
-    data = await asyncio.to_thread(office_service.health)
-    if getattr(request.state, "auth_scope", "") != "ui":
-        data = {k: v for k, v in data.items() if k not in ("inbox_dir", "libreoffice_path")}
-    return JSONResponse(data)
-
-
-async def api_office_scan(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=True)) is not None:
-        return denied
-    try:
-        res = await asyncio.to_thread(office_service.scan_inbox)
-        for item in res.get("added", []):
-            vault_watcher.broadcast("inbox_submitted", item)
-        return JSONResponse({"ok": True, **res})
-    except PermissionError as exc:
-        return _err(exc, 403)
-    except Exception as exc:
-        return _err(exc, 400)
-
-
-async def api_office_convert(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=True)) is not None:
-        return denied
-    try:
-        body = await _json_body(request)
-        item_id = str(body.get("item_id") or "").strip()
-        file_path = str(body.get("file_path") or "").strip()
-        category = str(body.get("category") or "").strip()
-        render_pdf = bool(body.get("render_pdf", True))
-
-        if item_id:
-            res = await asyncio.to_thread(office_service.convert_item, item_id, category, render_pdf)
-        elif file_path:
-            res = await asyncio.to_thread(office_service.submit_and_convert, file_path, category, render_pdf)
-        else:
-            return JSONResponse({"error": "item_id 또는 file_path가 필요합니다."}, status_code=400)
-
-        item = res["item"]
-        note_path = str(item.get("output_note_path") or "")
-        pdf_path = str(item.get("compressed_pdf_path") or "")
-        if res.get("conversion") and note_path:
-            graph_bridge.invalidate()
-            rag_bridge.schedule_incremental_sync(note_path)
-            vault_watcher.broadcast("office_converted", item)
-            vault_watcher.broadcast(
-                "vault_changed",
-                {"added": [p for p in (note_path, pdf_path) if p], "removed": [], "modified": []},
-            )
-        return JSONResponse(res)
-    except _UnsupportedMediaTypeError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=415)
-    except FileNotFoundError as exc:
-        return _err(exc, 404)
-    except PermissionError as exc:
-        return _err(exc, 403)
-    except Exception as exc:
-        return _err(exc, 400)
+async def api_plugin_dispatch(request: Request) -> Response:
+    return await plugin_runtime.dispatch_request(request)
 
 
 async def api_automation_status(request: Request) -> Response:
@@ -1360,7 +1279,7 @@ async def api_chronicle_retrospective(request: Request) -> Response:
             auto_ok = bool(eval_res["auto_approved"])
             if auto_ok:
                 graph_bridge.invalidate()
-                rag_bridge.schedule_incremental_sync(rel_posix)
+                await asyncio.to_thread(rag_bridge.schedule_incremental_sync, rel_posix)
                 vault_watcher.broadcast("vault_changed", {"added": [rel_posix], "removed": [], "modified": []})
             else:
                 vault_watcher.broadcast("proposal_created", summary)
@@ -1383,7 +1302,7 @@ async def api_chronicle_retrospective(request: Request) -> Response:
         saved_path = str(res.get("saved_path") or "")
         if saved_path:
             graph_bridge.invalidate()
-            rag_bridge.schedule_incremental_sync(saved_path)
+            await asyncio.to_thread(rag_bridge.schedule_incremental_sync, saved_path)
             vault_watcher.broadcast("vault_changed", {"added": [saved_path], "removed": [], "modified": []})
         return JSONResponse(res)
     except _UnsupportedMediaTypeError as exc:
@@ -1455,6 +1374,9 @@ routes = [
     Route("/api/notes/archive", api_note_archive, methods=["POST"]),
     Route("/api/files/raw", api_file_raw),
     Route("/api/search", api_search),
+    Route("/api/search/config", api_search_config_get, methods=["GET"]),
+    Route("/api/search/config", api_search_config_update, methods=["POST"]),
+    Route("/api/search/reindex", api_search_reindex, methods=["POST"]),
     Route("/api/notes/related", api_related),
     Route("/api/notes/suggest-links", api_suggest_links, methods=["POST"]),
     Route("/api/lint", api_lint),
@@ -1470,7 +1392,9 @@ routes = [
     Route("/api/git/status", api_git_status),
     Route("/api/git/commit", api_git_commit, methods=["POST"]),
     Route("/api/plugins", api_plugins_list),
+    Route("/api/plugins/install", api_plugin_install, methods=["POST"]),
     Route("/api/plugins/{plugin_id}/toggle", api_plugin_toggle, methods=["POST"]),
+    Route("/api/plugins/{plugin_id}", api_plugin_uninstall, methods=["DELETE"]),
     Route("/api/proposals", api_proposals_list, methods=["GET"]),
     Route("/api/proposals", api_proposal_create, methods=["POST"]),
     Route("/api/proposals/batch", api_proposal_batch, methods=["POST"]),
@@ -1488,22 +1412,13 @@ routes = [
     Route("/api/chat/sessions/{session_id}", api_chat_session_delete, methods=["DELETE"]),
     Route("/api/chat/abort", api_chat_abort, methods=["POST"]),
     Route("/api/chat/stream", api_chat_stream, methods=["POST"]),
-    Route("/api/exam/scan", api_exam_scan, methods=["POST"]),
-    Route("/api/exam/analyze", api_exam_analyze, methods=["POST"]),
-    Route("/api/exam/approve", api_exam_approve, methods=["POST"]),
-    Route("/api/handoff/cards", api_handoff_cards_list, methods=["GET"]),
-    Route("/api/handoff/cards", api_handoff_card_create, methods=["POST"]),
-    Route("/api/handoff/cards/{card_id}", api_handoff_card_update, methods=["PATCH", "POST"]),
-    Route("/api/handoff/cards/{card_id}", api_handoff_card_delete, methods=["DELETE"]),
-    Route("/api/office/health", api_office_health, methods=["GET"]),
-    Route("/api/office/scan", api_office_scan, methods=["POST"]),
-    Route("/api/office/convert", api_office_convert, methods=["POST"]),
     Route("/api/automation/status", api_automation_status, methods=["GET"]),
     Route("/api/automation/config", api_automation_config, methods=["POST"]),
     Route("/api/automation/run-now", api_automation_run_now, methods=["POST"]),
     Route("/api/chronicle", api_chronicle, methods=["GET"]),
     Route("/api/chronicle/retrospective", api_chronicle_retrospective, methods=["POST"]),
     Route("/api/events", api_events),
+    Route("/api/{plugin_path:path}", api_plugin_dispatch, methods=["GET", "POST", "PATCH", "PUT", "DELETE"]),
 ]
 
 middleware = [

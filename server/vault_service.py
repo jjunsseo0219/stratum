@@ -10,11 +10,12 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from collections import Counter, defaultdict
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 
@@ -266,6 +267,7 @@ class VaultService:
     def __init__(self) -> None:
         self._last_snapshot_ts: dict[str, float] = {}
         self._link_index_dirty = True
+        self._index_revision = 0
         self._stem_to_path: dict[str, str] = {}
         self._title_to_path: dict[str, str] = {}
         self._rel_no_ext_to_path: dict[str, str] = {}
@@ -273,8 +275,101 @@ class VaultService:
         self._inbound_by_path: dict[str, list[dict[str, Any]]] = {}
         self._note_meta_by_path: dict[str, dict[str, Any]] = {}
 
+    @property
+    def index_revision(self) -> int:
+        return self._index_revision
+
     def invalidate_index(self) -> None:
         self._link_index_dirty = True
+        self._index_revision += 1
+
+    def update_note_in_index(self, rel: str, raw: str, mtime: float) -> bool:
+        """Incrementally update a single markdown note in the in-memory link index.
+
+        Returns True if graph-level metadata or resolved link targets changed
+        (or if a full index rebuild was required).
+        """
+        if self._link_index_dirty or rel not in self._note_meta_by_path:
+            self.invalidate_index()
+            return True
+        if rel.startswith("past/"):
+            return False
+
+        old_meta = self._note_meta_by_path[rel]
+        fm, body, has_fm = parse_frontmatter(raw)
+        stem = Path(rel).stem
+        title = str(fm.get("title") or stem).strip()
+        # Title change can affect wikilink resolution from other notes -> full rebuild
+        if old_meta["title"].lower() != title.lower():
+            self.invalidate_index()
+            return True
+
+        cat = str(fm.get("category") or "").strip() or config.infer_category(rel)
+        tags = normalize_tags(fm, body)
+        summary = extract_summary(fm, body)
+        links = extract_wikilinks(body)
+
+        # Remove old outbound edges from inbound index
+        old_outbound = self._outbound_by_path.get(rel, [])
+        old_targets: set[str] = set()
+        for old_lk in old_outbound:
+            dst = old_lk.get("resolved_path")
+            if dst and dst != rel:
+                old_targets.add(dst)
+                in_list = self._inbound_by_path.get(dst)
+                if in_list:
+                    filtered = [item for item in in_list if item.get("source_path") != rel]
+                    if filtered:
+                        self._inbound_by_path[dst] = filtered
+                    else:
+                        self._inbound_by_path.pop(dst, None)
+
+        # Resolve and insert new outbound edges
+        resolved_list: list[dict[str, Any]] = []
+        new_targets: set[str] = set()
+        for lk in links:
+            if lk["embed"]:
+                ext = Path(lk["target"]).suffix.lower()
+                if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg", ".pdf"):
+                    continue
+            dst_rel = self.resolve_wikilink_target(lk["target"])
+            entry = {**lk, "resolved_path": dst_rel}
+            resolved_list.append(entry)
+            if dst_rel and dst_rel != rel:
+                new_targets.add(dst_rel)
+                self._inbound_by_path.setdefault(dst_rel, []).append({
+                    "source_path": rel,
+                    "source_title": title,
+                    "category": cat,
+                    "line": lk["line"],
+                    "context": lk["context"],
+                    "alias": lk["alias"],
+                    "heading": lk["heading"],
+                })
+
+        self._outbound_by_path[rel] = resolved_list
+        self._note_meta_by_path[rel] = {
+            "path": rel,
+            "stem": stem,
+            "title": title,
+            "category": cat,
+            "color": config.get_category_color(cat),
+            "tags": tags,
+            "summary": summary,
+            "frontmatter": fm,
+            "has_frontmatter": has_fm,
+            "is_meta": Path(rel).name.startswith("_"),
+            "has_abstract": bool(re.search(r">\s*\[!ABSTRACT\]", body, re.IGNORECASE)),
+            "mtime": mtime,
+        }
+        self._index_revision += 1
+
+        return bool(
+            old_meta["category"] != cat
+            or old_meta["tags"] != tags
+            or old_meta["summary"] != summary
+            or old_targets != new_targets
+        )
 
     def load_obsidian_config(self) -> dict[str, Any]:
         obs_dir = config.VAULT_ROOT / ".obsidian"
@@ -523,6 +618,7 @@ class VaultService:
         self._inbound_by_path = dict(inbound)
         self._note_meta_by_path = meta_map
         self._link_index_dirty = False
+        self._index_revision += 1
 
     def resolve_wikilink_target(self, target: str) -> str | None:
         if not target:
@@ -1019,14 +1115,16 @@ class VaultService:
         tmp.write_text(content, encoding="utf-8", newline="\n")
         os.replace(tmp, abs_path)
 
-        self.invalidate_index()
         stat = abs_path.stat()
+        graph_dirty = self.update_note_in_index(rel, content, stat.st_mtime)
         return {
             "ok": True,
             "path": rel,
             "mtime": stat.st_mtime,
+            "mtime_ns": int(stat.st_mtime_ns),
             "mtime_str": datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M"),
             "size": stat.st_size,
+            "graph_dirty": graph_dirty,
         }
 
     def create_note(self, rel_path: str, content: str = "") -> dict[str, Any]:
@@ -1354,12 +1452,55 @@ class VaultService:
 class VaultWatcher:
     """Lightweight asyncio polling watcher (zero extra dependencies) broadcasting SSE events."""
 
-    def __init__(self, vault: VaultService, interval: float = 1.5) -> None:
+    def __init__(
+        self,
+        vault: VaultService,
+        interval: float = 1.5,
+        on_change: Callable[[], None] | None = None,
+    ) -> None:
         self.vault = vault
         self.interval = interval
+        self._on_change = on_change
         self._subscribers: list[asyncio.Queue[dict[str, Any]]] = []
-        self._snapshot: dict[str, float] = {}
+        self._snapshot: dict[str, int] = {}
+        self._internal_mtimes: dict[str, int] = {}
+        self._lock = threading.Lock()
+        self._hide_sub_cache: tuple[str, int, int, bool] = ("", -1, -1, False)
         self._task: asyncio.Task[None] | None = None
+
+    def mark_internal_mtime(self, rel_path: str, mtime_ns: int) -> None:
+        norm = (rel_path or "").replace("\\", "/").lstrip("/")
+        if not norm:
+            return
+        with self._lock:
+            self._internal_mtimes[norm] = int(mtime_ns)
+
+    def _get_hide_sub_cached(self, vault_root: Path) -> bool:
+        obs_dir = vault_root / ".obsidian"
+        app_file = obs_dir / "appearance.json"
+        snip_file = obs_dir / "snippets" / "hide-subnotes.css"
+        try:
+            app_mtime = int(app_file.stat().st_mtime_ns) if app_file.is_file() else -1
+        except OSError:
+            app_mtime = -1
+        try:
+            snip_mtime = int(snip_file.stat().st_mtime_ns) if snip_file.is_file() else -1
+        except OSError:
+            snip_mtime = -1
+        root_str = str(vault_root)
+        c_root, c_app, c_snip, c_val = self._hide_sub_cache
+        if c_root == root_str and c_app == app_mtime and c_snip == snip_mtime:
+            return c_val
+        hide_sub = False
+        if app_mtime >= 0:
+            appearance_cfg = _read_json_safe(app_file)
+            enabled = appearance_cfg.get("enabledCssSnippets", [])
+            if isinstance(enabled, list) and "hide-subnotes" in enabled:
+                hide_sub = True
+        if not hide_sub and snip_mtime >= 0:
+            hide_sub = True
+        self._hide_sub_cache = (root_str, app_mtime, snip_mtime, hide_sub)
+        return hide_sub
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=32)
@@ -1378,18 +1519,60 @@ class VaultWatcher:
             except asyncio.QueueFull:
                 pass
 
-    def _scan_mtimes(self) -> dict[str, float]:
-        snap: dict[str, float] = {}
-        for fp in self.vault.iter_vault_files(include_past=False):
+    def _scan_mtimes(self) -> dict[str, int]:
+        vault_root = config.VAULT_ROOT
+        if not vault_root.exists():
+            return {}
+        hide_sub = self._get_hide_sub_cached(vault_root)
+        skip_dirs = config.SKIP_DIRS
+        supported = config.SUPPORTED_EXTENSIONS
+        snap: dict[str, int] = {}
+
+        def _scan_dir(base: str, prefix: str) -> None:
             try:
-                snap[config.to_rel_posix(fp)] = fp.stat().st_mtime
+                with os.scandir(base) as it:
+                    for entry in it:
+                        name = entry.name
+                        if name.startswith("."):
+                            continue
+                        try:
+                            if entry.is_dir(follow_symlinks=False):
+                                if name in skip_dirs or name == "past":
+                                    continue
+                                if hide_sub and "_sub" in name.lower():
+                                    continue
+                                if config.is_sensitive_path(name):
+                                    continue
+                                rel_dir = f"{prefix}/{name}" if prefix else name
+                                _scan_dir(entry.path, rel_dir)
+                            elif entry.is_file(follow_symlinks=False):
+                                dot = name.rfind(".")
+                                if dot < 0:
+                                    continue
+                                ext = name[dot:].lower()
+                                if ext not in supported:
+                                    continue
+                                rel = f"{prefix}/{name}" if prefix else name
+                                if config.is_sensitive_path(rel):
+                                    continue
+                                snap[rel] = int(entry.stat(follow_symlinks=False).st_mtime_ns)
+                        except OSError:
+                            continue
             except OSError:
-                continue
+                return
+
+        _scan_dir(str(vault_root), "")
         return snap
 
     async def start(self) -> None:
-        self._snapshot = await asyncio.to_thread(self._scan_mtimes)
-        self._task = asyncio.create_task(self._loop())
+        self._task = asyncio.create_task(self._init_and_loop())
+
+    async def _init_and_loop(self) -> None:
+        try:
+            self._snapshot = await asyncio.to_thread(self._scan_mtimes)
+        except Exception:
+            self._snapshot = {}
+        await self._loop()
 
     async def stop(self) -> None:
         if self._task:
@@ -1409,7 +1592,33 @@ class VaultWatcher:
                     removed = sorted(set(self._snapshot) - set(cur))
                     modified = sorted(k for k in (set(cur) & set(self._snapshot)) if cur[k] != self._snapshot[k])
                     self._snapshot = cur
+
+                    with self._lock:
+                        if self._internal_mtimes:
+                            ext_added = []
+                            for k in added:
+                                if self._internal_mtimes.get(k) == cur[k]:
+                                    self._internal_mtimes.pop(k, None)
+                                else:
+                                    ext_added.append(k)
+                            ext_modified = []
+                            for k in modified:
+                                if self._internal_mtimes.get(k) == cur[k]:
+                                    self._internal_mtimes.pop(k, None)
+                                else:
+                                    ext_modified.append(k)
+                            added = ext_added
+                            modified = ext_modified
+
+                    if not added and not removed and not modified:
+                        continue
+
                     self.vault.invalidate_index()
+                    if self._on_change is not None:
+                        try:
+                            self._on_change()
+                        except Exception:
+                            pass
                     self.broadcast(
                         "vault_changed",
                         {"added": added[:20], "removed": removed[:20], "modified": modified[:20], "ts": time.time()},

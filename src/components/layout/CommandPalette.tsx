@@ -33,7 +33,8 @@ export function CommandPalette() {
     readableLineLength,
     setReadableLineLength,
     forceSaveNote,
-    isPluginEnabled,
+    hasUiContribution,
+    hasInboxContribution,
     openReviewModal,
     notify,
   } = useWorkspace();
@@ -58,7 +59,7 @@ export function CommandPalette() {
     const list: Cmd[] = [
       { id: 'graph-open', label: tx('통합 3D 물리+시간축 그래프 열기', 'Open Unified 3D Physics + Time-Axis Graph'), shortcut: 'Ctrl+G', run: () => openGraph3D() },
       { id: 'graph-split', label: tx('우측 분할 창으로 3D 그래프 열기', 'Open 3D Graph in Right Split'), run: () => openGraph3D({ split: 'row' }) },
-      ...(isPluginEnabled('pickle-handoff')
+      ...(hasUiContribution('kanban-tab')
         ? [
             { id: 'kanban-open', label: tx('핸드오프 칸반 보드 열기', 'Open Handoff Kanban Board'), run: () => openKanban() },
             { id: 'kanban-split', label: tx('우측 분할 창으로 핸드오프 칸반 열기', 'Open Handoff Kanban in Right Split'), run: () => openKanban({ split: 'row' }) },
@@ -95,16 +96,16 @@ export function CommandPalette() {
         run: () => activeTab?.kind === 'markdown' && setTabViewMode(activePaneId, activeTab.id, 'source'),
       },
       { id: 'proposals', label: tx('검수 센터 열기 (AI 수정 제안)', 'Open Review Center (AI Edit Proposals)'), shortcut: 'Ctrl+Shift+R', run: () => openReviewModal('proposals') },
-      ...(isPluginEnabled('exam-analyzer')
+      ...(hasInboxContribution('exam')
         ? [{ id: 'exam-analyzer', label: tx('시험지 검수 열기', 'Open Exam Analyzer'), run: () => openReviewModal('exams') }]
         : []),
-      ...(isPluginEnabled('office-converter')
+      ...(hasInboxContribution('office')
         ? [{ id: 'office-converter', label: tx('문서 변환기 열기 (HWP/HWPX/PPTX/DOCX/XLSX → 마크다운)', 'Open Document Converter (HWP/HWPX/PPTX/DOCX/XLSX → Markdown)'), run: () => openReviewModal('office') }]
         : []),
       { id: 'lint', label: tx('문서 건강 점검 (깨진 링크·고아·속성)', 'Run Vault Health Check (broken links, orphans, properties)'), run: () => setModal('lint') },
       { id: 'recovery', label: tx('현재 노트 File Recovery 스냅샷 복원', 'Restore File Recovery Snapshot for Active Note'), run: () => setModal('recovery') },
       { id: 'git', label: tx('Git 상태 및 스냅샷 커밋', 'Git Status & Snapshot Commit'), run: () => setModal('git') },
-      ...(isPluginEnabled('chat-gemini-cli')
+      ...(hasUiContribution('inspector-chat')
         ? [
             {
               id: 'chat-panel',
@@ -155,7 +156,7 @@ export function CommandPalette() {
       { id: 'settings', label: tx('설정 열기', 'Open Settings'), shortcut: 'Ctrl+,', run: () => setModal('settings') },
     ];
     return list;
-  }, [activeNotePath, activePaneId, activeTab, createNewNote, forceSaveNote, isPluginEnabled, notify, openChronicle, openGraph3D, openKanban, openReviewModal, readableLineLength, setLeftMode, setLeftOpen, setModal, setReadableLineLength, setRightMode, setRightOpen, setTabViewMode, setTheme, splitPane, theme, tx]);
+  }, [activeNotePath, activePaneId, activeTab, createNewNote, forceSaveNote, hasUiContribution, hasInboxContribution, notify, openChronicle, openGraph3D, openKanban, openReviewModal, readableLineLength, setLeftMode, setLeftOpen, setModal, setReadableLineLength, setRightMode, setRightOpen, setTabViewMode, setTheme, splitPane, theme, tx]);
 
   const ranked = useMemo(() => {
     const q = query.trim();

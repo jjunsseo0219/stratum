@@ -1,22 +1,27 @@
 import { PanelRight, Sparkles, X } from 'lucide-react';
-import { useEffect } from 'react';
+import { Suspense, lazy, useEffect } from 'react';
 import { useI18n } from '../../i18n';
 import { useWorkspace } from '../../state/workspaceStore';
 import { FileExplorer } from '../sidebar/FileExplorer';
-import { GitCommitModal } from '../sidebar/GitCommitModal';
-import { LintModal } from '../sidebar/LintModal';
-import { ProposalReviewModal } from '../sidebar/ProposalReviewModal';
-import { RecoveryModal } from '../sidebar/RecoveryModal';
 import { RightInspector } from '../sidebar/RightInspector';
 import { SearchPanel } from '../sidebar/SearchPanel';
-import { SettingsModal } from '../sidebar/SettingsModal';
-import { TimelineDiffModal } from '../sidebar/TimelineDiffModal';
-import { CommandPalette } from './CommandPalette';
 import { PagePreviewPopover } from './PagePreviewPopover';
 import { PromptDialog } from './PromptDialog';
-import { QuickSwitcher } from './QuickSwitcher';
 import { Ribbon } from './Ribbon';
 import { SplitWorkspace } from './SplitWorkspace';
+
+const GitCommitModal = lazy(() => import('../sidebar/GitCommitModal').then((m) => ({ default: m.GitCommitModal })));
+const LintModal = lazy(() => import('../sidebar/LintModal').then((m) => ({ default: m.LintModal })));
+const ProposalReviewModal = lazy(() =>
+  import('../sidebar/ProposalReviewModal').then((m) => ({ default: m.ProposalReviewModal }))
+);
+const RecoveryModal = lazy(() => import('../sidebar/RecoveryModal').then((m) => ({ default: m.RecoveryModal })));
+const SettingsModal = lazy(() => import('../sidebar/SettingsModal').then((m) => ({ default: m.SettingsModal })));
+const TimelineDiffModal = lazy(() =>
+  import('../sidebar/TimelineDiffModal').then((m) => ({ default: m.TimelineDiffModal }))
+);
+const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
+const QuickSwitcher = lazy(() => import('./QuickSwitcher').then((m) => ({ default: m.QuickSwitcher })));
 
 export function AppShell() {
   const { tx } = useI18n();
@@ -39,15 +44,18 @@ export function AppShell() {
     reviewExamsCount,
     reviewHandoffsCount,
     automationEnabled,
-    isPluginEnabled,
+    hasUiContribution,
+    hasInboxContribution,
     openKanban,
     toasts,
     dismissToast,
+    modal,
     setModal,
+    timelineTarget,
     openReviewModal,
   } = useWorkspace();
-  const handoffEnabled = isPluginEnabled('pickle-handoff');
-  const visibleExamCount = isPluginEnabled('exam-analyzer') ? reviewExamsCount : 0;
+  const handoffEnabled = hasUiContribution('kanban-tab');
+  const visibleExamCount = hasInboxContribution('exam') ? reviewExamsCount : 0;
   const totalPendingReviews = pendingProposalsCount + visibleExamCount;
 
   useEffect(() => {
@@ -187,15 +195,47 @@ export function AppShell() {
         </div>
       </footer>
 
-      {/* Modals & Overlays */}
-      <QuickSwitcher />
-      <CommandPalette />
-      <LintModal />
-      <ProposalReviewModal />
-      <RecoveryModal />
-      <GitCommitModal />
-      <SettingsModal />
-      <TimelineDiffModal />
+      {/* Modals & Overlays (mounted lazily only when active) */}
+      {modal === 'switcher' && (
+        <Suspense fallback={null}>
+          <QuickSwitcher />
+        </Suspense>
+      )}
+      {modal === 'palette' && (
+        <Suspense fallback={null}>
+          <CommandPalette />
+        </Suspense>
+      )}
+      {modal === 'lint' && (
+        <Suspense fallback={null}>
+          <LintModal />
+        </Suspense>
+      )}
+      {modal === 'proposals' && (
+        <Suspense fallback={null}>
+          <ProposalReviewModal />
+        </Suspense>
+      )}
+      {modal === 'recovery' && (
+        <Suspense fallback={null}>
+          <RecoveryModal />
+        </Suspense>
+      )}
+      {modal === 'git' && (
+        <Suspense fallback={null}>
+          <GitCommitModal />
+        </Suspense>
+      )}
+      {modal === 'settings' && (
+        <Suspense fallback={null}>
+          <SettingsModal />
+        </Suspense>
+      )}
+      {timelineTarget && (
+        <Suspense fallback={null}>
+          <TimelineDiffModal />
+        </Suspense>
+      )}
       <PagePreviewPopover />
       <PromptDialog />
 
