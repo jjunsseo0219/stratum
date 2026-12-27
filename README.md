@@ -1,6 +1,6 @@
 # Stratum
 
-![Status](https://img.shields.io/badge/status-beta-e09145)
+![Version](https://img.shields.io/badge/version-v0.2.0--beta-e09145)
 ![Platform](https://img.shields.io/badge/platform-Windows%20verified%20%7C%20macOS%2FLinux%20untested-78716c)
 ![License](https://img.shields.io/badge/license-MIT-4ca87b)
 
@@ -16,8 +16,14 @@ Stratum은 모든 상태(노트, 변경 제안, 핸드오프 카드, 채팅 로�
 
 ## 주요 기능
 
-- **에디터 & 볼트 워크스페이스**: CodeMirror 6 기반 마크다운 에디터, 실시간 프리뷰(GFM / KaTeX / Mermaid), 위키링크(`[[...]]`), 백링크, 분할 탭, 4종 테마 팔레트.
-- **통합 3D 지식 그래프**: Three.js + `d3-force` 기반 XZ 물리 배치 + Y축 시간 축으로 노트의 연결과 진화를 한눈에 탐색.
+- **에디터 & 볼트 워크스페이스**: CodeMirror 6 기반 마크다운 에디터, 실시간 프리뷰(GFM / KaTeX / Mermaid), 위키링크(`[[...]]`), 백링크, 분할 탭, 노트 미리보기 팝오버, 4종 테마 팔레트.
+- **통합 3D 지식 그래프 & Hebbian 시냅스**:
+  - `d3-force` 물리 연산을 Web Worker로 분리하고, 무광 GLSL 임포스터 노드(연결 수 비례 크기 조절)와 단일 HiDPI 2D 캔버스 라벨 오버레이로 부드럽게 렌더링합니다.
+  - **Hebbian 가중치 그래프(`Schema v3`)**: 의미 유사도, 구조 밀도, 동시 열람(co-access)을 결합해 노트 간 연결 강도(시냅스)를 계산합니다.
+  - **GPU Bézier 리본 엣지**: 적응형 오토레인지로 약한 배경 연결은 은은하게, 강한 핵심 연결은 선명하게 강조합니다.
+- **Zero-Model 내장 시맨틱 검색 (4-Signal RRF)**:
+  - 별도 임베딩 모델 다운로드 없이(**추가 모델 0MB**) SQLite `FTS5` + 로컬 `LSA` + 그래프 구조/Hebbian 가중치를 결합해 검색합니다.
+  - 400노트 기준 벤치마크: Recall@5 **86.7%**, P50 **8.74ms**, MRR@10 **0.658**.
 - **AI 제안 검토 & 결정 감사 로그(Decision Audit Trail)**:
   - AI는 파일을 바로 덮어쓰지 않고 `proposals/*.json`으로 변경안을 제출합니다.
   - 사용자는 UI에서 `AI 원안`을 검토·편집(`수정 후 반영`)하거나 반려하며 판단 메모를 남길 수 있습니다.
@@ -146,7 +152,7 @@ stratum/
 │   ├── api/          # client.ts (HTTP/SSE + X-Stratum-Token) / desktop.ts (IPC 경계)
 │   ├── components/   # 에디터, 3D 그래프, 칸반, 연대기, 제안 검토 모달 등
 │   └── state/        # 워크스페이스 상태 관리
-├── server/           # Starlette 백엔드 API, 자동화 워커, 감사 로그, 연대기 서비스
+├── server/           # Starlette 백엔드, Zero-Model 검색/Hebbian 그래프, 자동화 워커, 감사 로그, 연대기
 │   └── tests/        # unittest 기반 격리 테스트 스위트
 ├── plugins/          # manifest.json 기반 번들 플러그인
 └── docs/             # 계약/설계 문서

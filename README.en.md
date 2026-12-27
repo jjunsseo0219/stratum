@@ -1,6 +1,6 @@
 # Stratum
 
-![Status](https://img.shields.io/badge/status-beta-e09145)
+![Version](https://img.shields.io/badge/version-v0.2.0--beta-e09145)
 ![Platform](https://img.shields.io/badge/platform-Windows%20verified%20%7C%20macOS%2FLinux%20untested-78716c)
 ![License](https://img.shields.io/badge/license-MIT-4ca87b)
 
@@ -16,8 +16,14 @@ Every piece of state — notes, AI edit proposals, handoff cards, chat logs, and
 
 ## Key Features
 
-- **Markdown Editor & Vault Workspace**: CodeMirror 6 editor with live preview (GFM / KaTeX / Mermaid), wikilinks (`[[...]]`), backlinks, split panes, 4 accent palettes, and built-in **English / Korean UI toggle** (auto-detected from system locale).
-- **Unified 3D Knowledge Graph**: Three.js + `d3-force` combining XZ force layout with a **Y time axis** to explore how notes connect and evolve over time.
+- **Markdown Editor & Vault Workspace**: CodeMirror 6 editor with live preview (GFM / KaTeX / Mermaid), wikilinks (`[[...]]`), backlinks, split panes, page preview popover, 4 accent palettes, and built-in **English / Korean UI toggle** (auto-detected from system locale).
+- **Unified 3D Knowledge Graph & Hebbian Synapses**:
+  - Off-main-thread `d3-force` Web Worker physics, flat matte GLSL impostor nodes scaled by degree, and a single HiDPI 2D Canvas label overlay.
+  - **Hebbian Weighted Graph (`Schema v3`)**: Combines semantic similarity, structural density, and co-access history to score note-to-note synapse strength.
+  - **GPU Bézier Ribbon Edges**: Adaptive auto-range normalization keeps weak background links subtle while highlighting core connections clearly.
+- **Zero-Model Built-in Semantic Search (4-Signal RRF)**:
+  - Runs locally with **0 MB extra model downloads**, combining SQLite `FTS5`, local `LSA`, and graph/Hebbian signals.
+  - 400-note benchmark: Recall@5 **86.7%**, P50 **8.74 ms**, MRR@10 **0.658**.
 - **AI Proposals & Decision Audit Trail**:
   - AI agents submit edit proposals as `proposals/*.json` instead of silently overwriting files.
   - Review proposals side-by-side, edit before accepting, or reject with a decision note.
@@ -26,9 +32,11 @@ Every piece of state — notes, AI edit proposals, handoff cards, chat logs, and
 - **Decision Chronicle**: Aggregates changelogs, `_LOG.md`, `past/*.md`, Git commits, and `proposal_audit` records into monthly interest shifts and one-click retrospective reports.
 - **Bundled Plugins** (`plugins/`):
   - `chat-gemini-cli`: Local AI chat panel with inline `[1]` citations and `@` mentions (`rag-fallback` included).
+- **External Official Plugins (split into `stratum-plugins`)**:
   - `exam-analyzer`: PDF extraction, grayscale compression, and draft note generation (`review needed`).
   - `office-converter`: `.hwpx` / `.hwp` / `.docx` / `.pptx` / `.xlsx` / `.csv` → `.md` conversion.
   - `pickle-handoff`: 5-column multi-agent handoff Kanban board backed by plain Markdown cards.
+  - Install or remove them via Settings → **Plugins** → **Install Plugin (.zip)** or `STRATUM_USER_PLUGINS_DIR` (`%LOCALAPPDATA%/stratum/plugins`).
 
 ---
 
@@ -126,6 +134,7 @@ All paths and security settings can be overridden via OS environment variables o
 | `STRATUM_LOG_DIR` | Optional external local RAG (`rag_engine.py`) directory | `~/.stratum/rag` |
 | `STRATUM_USE_RAG` | Set to `1` to enable external local RAG DB | `0` |
 | `STRATUM_AUTOMATION_WORKER` | Set to `0` to disable background worker | `1` |
+| `STRATUM_USER_PLUGINS_DIR` | External (user-installed) plugins directory | `<APP_DATA_DIR>/plugins` |
 | `STRATUM_EXAM_CATEGORY` | Override output category folder for `exam-analyzer` | Auto-detected / default |
 | `STRATUM_SOFFICE_EXE` | Override LibreOffice executable path for `office-converter` | Auto-detected |
 | `STRATUM_DISABLE_DOTENV` | Set to `1` to disable automatic `.env` loading | `0` |
@@ -144,7 +153,7 @@ stratum/
 │   ├── components/   # Editor, 3D Graph, Kanban, Chronicle, Proposal Review Modal
 │   ├── i18n/         # Zero-dependency KO/EN locale context
 │   └── state/        # Workspace state store
-├── server/           # Starlette backend API, automation worker, audit trail, chronicle
+├── server/           # Starlette backend, Zero-Model search/Hebbian graph, automation worker, audit trail, chronicle
 │   └── tests/        # Isolated unittest suite
 ├── plugins/          # manifest.json-based bundled plugins
 └── docs/             # Architecture & contract docs
