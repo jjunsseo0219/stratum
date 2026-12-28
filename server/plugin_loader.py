@@ -43,28 +43,28 @@ VALID_ENTRY_KEYS = frozenset({
 
 def _validate_rel_entry(raw_val: Any, key: str) -> str:
     if not isinstance(raw_val, str) or not raw_val.strip():
-        raise ValueError(f"entry.{key}는 비어 있지 않은 상대 경로 문자열이어야 합니다.")
+        raise ValueError(f"entry.{key} must be a non-empty relative path string.")
     norm = raw_val.strip().replace("\\", "/")
     if norm.startswith("/") or "\x00" in norm:
-        raise ValueError(f"entry.{key}에는 절대 경로를 사용할 수 없습니다.")
+        raise ValueError(f"entry.{key} cannot be an absolute path.")
     wp = PureWindowsPath(raw_val.strip())
     if wp.is_absolute() or wp.drive:
-        raise ValueError(f"entry.{key}에는 드라이브 문자 또는 절대 경로를 사용할 수 없습니다.")
+        raise ValueError(f"entry.{key} cannot include a drive letter or absolute path.")
     parts = [p for p in norm.split("/") if p]
     if not parts or any(p == ".." for p in parts):
-        raise ValueError(f"entry.{key}에는 상위 디렉터리(..) 참조를 사용할 수 없습니다.")
+        raise ValueError(f"entry.{key} cannot reference parent directories (..).")
     return "/".join(parts)
 
 
 def _validate_inbox_config(raw_val: Any) -> dict[str, Any]:
     if not isinstance(raw_val, dict):
-        raise ValueError("inbox_config는 JSON 객체여야 합니다.")
+        raise ValueError("inbox_config must be a JSON object.")
     raw_sub = str(raw_val.get("subdir") or "").strip().lower()
     if not PLUGIN_ID_RE.match(raw_sub):
-        raise ValueError("inbox_config.subdir은 소문자 영문/숫자/하이픈(2~49자) 형식이어야 합니다.")
+        raise ValueError("inbox_config.subdir must match lowercase alphanumeric/hyphen (2-49 chars).")
     raw_exts = raw_val.get("allowed_extensions", [])
     if not isinstance(raw_exts, list) or not all(isinstance(e, str) for e in raw_exts):
-        raise ValueError("inbox_config.allowed_extensions는 문자열 배열이어야 합니다.")
+        raise ValueError("inbox_config.allowed_extensions must be an array of strings.")
     norm_exts: list[str] = []
     for ext in raw_exts:
         cleaned = ext.strip().lower()
@@ -73,7 +73,7 @@ def _validate_inbox_config(raw_val: Any) -> dict[str, Any]:
         if not cleaned.startswith("."):
             cleaned = "." + cleaned
         if not re.match(r"^\.[a-z0-9]{1,16}$", cleaned):
-            raise ValueError(f"유효하지 않은 확장자입니다: {ext}")
+            raise ValueError(f"Invalid extension: {ext}")
         if cleaned not in norm_exts:
             norm_exts.append(cleaned)
     return {
@@ -135,61 +135,61 @@ class PluginLoader:
         }
 
         if not manifest_path.is_file():
-            base["error"] = "manifest.json 파일이 없습니다."
+            base["error"] = "Missing manifest.json file."
             return base
 
         try:
             raw = json.loads(manifest_path.read_text(encoding="utf-8"))
         except Exception as exc:
-            base["error"] = f"manifest.json 파싱 실패: {exc}"
+            base["error"] = f"Failed to parse manifest.json: {exc}"
             return base
 
         if not isinstance(raw, dict):
-            base["error"] = "manifest.json 루트는 JSON 객체여야 합니다."
+            base["error"] = "manifest.json root must be a JSON object."
             return base
 
         plugin_id = str(raw.get("id") or "").strip()
         if not PLUGIN_ID_RE.match(plugin_id):
-            base["error"] = "id는 소문자 영문/숫자/하이픈(2~49자) 형식이어야 합니다."
+            base["error"] = "id must match lowercase alphanumeric/hyphen (2-49 chars)."
             return base
         if plugin_id != folder_id:
-            base["error"] = f"manifest id('{plugin_id}')가 폴더명('{folder_id}')과 일치하지 않습니다."
+            base["error"] = f"manifest id ('{plugin_id}') does not match folder name ('{folder_id}')."
             return base
 
         name = str(raw.get("name") or "").strip()
         version = str(raw.get("version") or "").strip()
         if not name or not version:
-            base["error"] = "name과 version은 필수 문자열입니다."
+            base["error"] = "name and version are required strings."
             return base
 
         description = str(raw.get("description") or "").strip()
         permissions_raw = raw.get("permissions", [])
         if not isinstance(permissions_raw, list) or not all(isinstance(p, str) for p in permissions_raw):
-            base["error"] = "permissions는 문자열 배열이어야 합니다."
+            base["error"] = "permissions must be an array of strings."
             return base
         unknown_perms = [p for p in permissions_raw if p not in VALID_PERMISSIONS]
         if unknown_perms:
-            base["error"] = f"허용되지 않은 권한: {', '.join(unknown_perms)}"
+            base["error"] = f"Disallowed permissions: {', '.join(unknown_perms)}"
             return base
 
         contributes_raw = raw.get("contributes", {})
         if not isinstance(contributes_raw, dict):
-            base["error"] = "contributes는 JSON 객체여야 합니다."
+            base["error"] = "contributes must be a JSON object."
             return base
         unknown_contribs = [k for k in contributes_raw.keys() if k not in VALID_CONTRIBUTES]
         if unknown_contribs:
-            base["error"] = f"허용되지 않은 확장 포인트: {', '.join(unknown_contribs)}"
+            base["error"] = f"Disallowed contributes keys: {', '.join(unknown_contribs)}"
             return base
 
         entry_raw = raw.get("entry", {})
         if entry_raw is None:
             entry_raw = {}
         if not isinstance(entry_raw, dict):
-            base["error"] = "entry는 JSON 객체여야 합니다."
+            base["error"] = "entry must be a JSON object."
             return base
         unknown_entry = [k for k in entry_raw.keys() if k not in VALID_ENTRY_KEYS]
         if unknown_entry:
-            base["error"] = f"허용되지 않은 entry 키: {', '.join(unknown_entry)}"
+            base["error"] = f"Disallowed entry keys: {', '.join(unknown_entry)}"
             return base
         entry_clean: dict[str, str] = {}
         try:
@@ -277,23 +277,23 @@ class PluginLoader:
     def _validate_zip_member(self, info: zipfile.ZipInfo) -> str:
         name = info.filename.replace("\\", "/")
         if not name or name.startswith("/") or "\x00" in name:
-            raise ValueError(f"허용되지 않는 압축 경로입니다: {info.filename}")
+            raise ValueError(f"Disallowed archive path: {info.filename}")
         win_path = PureWindowsPath(info.filename)
         if win_path.is_absolute() or win_path.drive:
-            raise ValueError(f"절대 경로가 포함된 압축 파일은 허용되지 않습니다: {info.filename}")
+            raise ValueError(f"Absolute paths are not allowed in plugin archives: {info.filename}")
         parts = [p for p in name.split("/") if p]
         if any(p == ".." for p in parts):
-            raise ValueError(f"상위 디렉터리 탈출(..) 경로가 포함되어 있습니다: {info.filename}")
+            raise ValueError(f"Parent directory traversal (..) is not allowed: {info.filename}")
         mode = (info.external_attr >> 16) & 0o170000
         if mode == stat.S_IFLNK:
-            raise ValueError(f"심볼릭 링크가 포함된 압축 파일은 허용되지 않습니다: {info.filename}")
+            raise ValueError(f"Symbolic links are not allowed in plugin archives: {info.filename}")
         return "/".join(parts)
 
     def install_plugin_from_zip(self, zip_path: Path) -> dict[str, Any]:
         if not zip_path.is_file():
-            raise FileNotFoundError("설치할 플러그인 .zip 파일을 찾을 수 없습니다.")
+            raise FileNotFoundError("Plugin .zip file not found.")
         if not zipfile.is_zipfile(str(zip_path)):
-            raise ValueError("유효한 .zip 아카이브가 아닙니다.")
+            raise ValueError("Not a valid .zip archive.")
 
         bundled_ids = {
             str(p["id"])
@@ -429,7 +429,7 @@ class PluginLoader:
     def set_enabled(self, plugin_id: str, enabled: bool) -> dict[str, Any]:
         plugin = self.get_plugin(plugin_id)
         if enabled and not plugin["valid"]:
-            raise ValueError(f"유효하지 않은 플러그인은 활성화할 수 없습니다: {plugin['error']}")
+            raise ValueError(f"Cannot enable invalid plugin: {plugin['error']}")
         enabled_map = self._read_state()
         enabled_map[plugin_id] = bool(enabled)
         self._write_state(enabled_map)
@@ -440,10 +440,10 @@ class PluginLoader:
         try:
             plugin = self.get_plugin(plugin_id)
         except FileNotFoundError as exc:
-            raise ValueError(f"{plugin_id} 플러그인을 찾을 수 없습니다.") from exc
+            raise ValueError(f"Plugin not found: {plugin_id}") from exc
         if not plugin.get("valid") or not plugin.get("enabled"):
-            raise ValueError(f"{plugin_id} 플러그인이 비활성화되어 있습니다. 설정에서 활성화하세요.")
+            raise ValueError(f"Plugin '{plugin_id}' is disabled. Enable it in Settings.")
         perms = set(plugin.get("permissions") or [])
         if permission not in perms:
-            raise PermissionError(f"플러그인 '{plugin_id}'에 '{permission}' 권한이 없습니다.")
+            raise PermissionError(f"Plugin '{plugin_id}' does not declare permission '{permission}'.")
         return plugin

@@ -557,17 +557,29 @@ export interface ChatSessionSummary {
   mtime: number;
 }
 
+export type ChatProvider = 'rag-fallback' | 'ollama' | 'openai-compatible' | 'anthropic' | 'cli';
+
 export interface ChatHealth {
   backend_id: string;
   display_name: string;
+  provider?: ChatProvider;
   available: boolean;
-  mode: 'cli' | 'rag-fallback';
+  mode: 'cli' | 'ollama' | 'openai-compatible' | 'anthropic' | 'rag-fallback' | 'disabled';
+  base_url?: string;
+  has_api_key?: boolean;
   detected_cli: string | null;
   command: string;
   extra_args: string[];
   model: string;
   install_hint: string;
   plugin_enabled: boolean;
+}
+
+export interface RecentVaultEntry {
+  path: string;
+  name: string;
+  lastOpenedAt: string;
+  exists: boolean;
 }
 
 export type HandoffAssignee = '에이전트 B' | '에이전트 A' | '사용자' | string;
@@ -749,6 +761,9 @@ declare global {
         pluginId: 'exam-analyzer' | 'office-converter'
       ) => Promise<{ ok: boolean; canceled?: boolean; inboxPath?: string; filename?: string; error?: string }>;
       pickVaultFolder?: () => Promise<{ ok: boolean; canceled?: boolean; vaultRoot?: string; error?: string }>;
+      listRecentVaults?: () => Promise<{ ok: boolean; current: string; vaults: RecentVaultEntry[] }>;
+      switchVault?: (targetPath: string) => Promise<{ ok: boolean; vaultRoot?: string; error?: string }>;
+      setLocale?: (locale: 'ko' | 'en') => Promise<{ ok: boolean; locale?: 'ko' | 'en' }>;
       openVaultFolder?: () => Promise<DesktopActionResult>;
       trashFile?: (relPath: string) => Promise<DesktopActionResult>;
       platform: string;

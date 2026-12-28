@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bot, Copy, FolderOpen, MessageSquare, Palette, Play, Puzzle, RefreshCw, Settings, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../../api/client';
-import { isDesktopApp, openVaultFolder, pickVaultFolder } from '../../api/desktop';
+import { isDesktopApp, listRecentVaults, openVaultFolder, pickVaultFolder, switchVault } from '../../api/desktop';
 import { useI18n } from '../../i18n';
 import { useWorkspace } from '../../state/workspaceStore';
-import type { AutomationConfig, AutomationStatusResponse, ChatHealth, PaletteId, PluginManifestSummary, SearchConfigResponse, SearchProvider } from '../../types/vault';
+import type { AutomationConfig, AutomationStatusResponse, ChatHealth, ChatProvider, PaletteId, PluginManifestSummary, RecentVaultEntry, SearchConfigResponse, SearchProvider } from '../../types/vault';
 
 const PERM_LABELS: Record<string, { ko: string; en: string }> = {
   'vault:read': { ko: '노트 읽기', en: 'Read notes' },
@@ -53,10 +53,14 @@ export function SettingsModal() {
   const [uninstallingId, setUninstallingId] = useState<string | null>(null);
   const pluginFileInputRef = useRef<HTMLInputElement | null>(null);
   const [chatHealth, setChatHealth] = useState<ChatHealth | null>(null);
+  const [chatProvider, setChatProvider] = useState<ChatProvider>('cli');
+  const [chatBaseUrl, setChatBaseUrl] = useState('');
+  const [chatApiKey, setChatApiKey] = useState('');
   const [cliCommand, setCliCommand] = useState('');
   const [cliExtraArgs, setCliExtraArgs] = useState('');
   const [cliModel, setCliModel] = useState('');
   const [savingChatCfg, setSavingChatCfg] = useState(false);
+  const [recentVaults, setRecentVaults] = useState<RecentVaultEntry[]>([]);
   const [autoStatus, setAutoStatus] = useState<AutomationStatusResponse | null>(null);
   const [autoDraft, setAutoDraft] = useState<AutomationConfig | null>(null);
   const [savingAuto, setSavingAuto] = useState(false);
@@ -87,16 +91,29 @@ export function SettingsModal() {
       })
       .catch((err) => {
         if (!active) return;
-        notify(`플러그인 목록 로드 실패: ${String(err)}`, 'error');
+        notify(`${tx('플러그인 목록 로드 실패', 'Failed to load plugins')}: ${String(err)}`, 'error');
       })
       .finally(() => {
         if (active) setPluginsLoading(false);
       });
+    if (desktopEnabled) {
+      listRecentVaults()
+        .then((res) => {
+          if (!active) return;
+          if (res.ok) setRecentVaults(res.vaults || []);
+        })
+        .catch(() => {
+          if (active) setRecentVaults([]);
+        });
+    }
     api
       .chatHealth()
       .then((h) => {
         if (!active) return;
         setChatHealth(h);
+        setChatProvider((h.provider || 'cli') as ChatProvider);
+        setChatBaseUrl(h.base_url || '');
+        setChatApiKey('');
         setCliCommand(h.command || '');
         setCliExtraArgs((h.extra_args || []).join(' '));
         setCliModel(h.model || '');
@@ -150,9 +167,14 @@ export function SettingsModal() {
       setAutoStatus(updated);
       setAutoDraft(updated.config);
       setAutomationEnabled(Boolean(updated.config.enabled));
-      notify(`자동화 설정 저장 완료 (${updated.config.enabled ? 'ON' : 'OFF'})`);
+      notify(
+        tx(
+          `자동화 설정 저장 완료 (${updated.config.enabled ? 'ON' : 'OFF'})`,
+          `Automation settings saved (${updated.config.enabled ? 'ON' : 'OFF'})`
+        )
+      );
     } catch (err) {
-      notify(`자동화 설정 저장 실패: ${String(err)}`, 'error');
+      notify(`${tx('자동화 설정 저장 실패', 'Failed to save automation settings')}: ${String(err)}`, 'error');
     } finally {
       setSavingAuto(false);
     }
@@ -166,10 +188,13 @@ export function SettingsModal() {
       setAutoDraft(res.status.config);
       const c = res.cycle as Record<string, number>;
       notify(
-        `자동화 1회 실행 완료 — 시험지 ${c.exams_analyzed ?? 0} · 문서 ${c.office_converted ?? 0} · 자동승인 ${c.proposals_auto_approved ?? 0}`
+        tx(
+          `자동화 1회 실행 완료 — 시험지 ${c.exams_analyzed ?? 0} · 문서 ${c.office_converted ?? 0} · 자동승인 ${c.proposals_auto_approved ?? 0}`,
+          `Automation cycle completed — exams ${c.exams_analyzed ?? 0} · docs ${c.office_converted ?? 0} · auto-approved ${c.proposals_auto_approved ?? 0}`
+        )
       );
     } catch (err) {
-      notify(`자동화 실행 실패: ${String(err)}`, 'error');
+      notify(`${tx('자동화 실행 실패', 'Automation run failed')}: ${String(err)}`, 'error');
     } finally {
       setRunningAuto(false);
     }
@@ -190,6 +215,20 @@ export function SettingsModal() {
     }
   };
 
+  const handleSwitchRecentVault = async (targetPath: string) => {
+    setChangingVault(true);
+    try {
+      const res = await switchVault(targetPath);
+      if (!res.ok) {
+        notify(res.error || tx('볼트 전환 실패', 'Failed to switch vault'), 'error');
+        return;
+      }
+      notify(tx(`볼트 전환 중: ${res.vaultRoot}`, `Switching vault to: ${res.vaultRoot}`));
+    } finally {
+      setChangingVault(false);
+    }
+  };
+
   const handleOpenVault = async () => {
     const res = await openVaultFolder();
     if (!res.ok) {
@@ -200,12 +239,14 @@ export function SettingsModal() {
   const handleRecheckCli = async () => {
     setCheckingCli(true);
     try {
+      const res = await api.chatTest();
       const h = await api.chatHealth();
       setChatHealth(h);
       notify(
-        h.mode === 'cli'
-          ? tx(`AI CLI 연결됨: ${h.detected_cli || ''}`, `AI CLI connected: ${h.detected_cli || ''}`)
-          : tx('아직 AI CLI가 감지되지 않았습니다 (기본 RAG 요약 모드).', 'AI CLI not detected yet (RAG summary fallback mode).')
+        res.ok
+          ? `${tx('AI 연결 성공', 'AI connected')}: ${res.detail}`
+          : `${tx('AI 연결 확인', 'AI check')}: ${res.detail}`,
+        res.ok ? undefined : 'error'
       );
     } catch (err) {
       notify(`${tx('연결 확인 실패', 'Connection check failed')}: ${String(err)}`, 'error');
@@ -260,7 +301,7 @@ export function SettingsModal() {
     }
   };
 
-  const handleSaveChatConfig = async () => {
+  const handleSaveChatConfig = async (clearApiKey = false) => {
     setSavingChatCfg(true);
     try {
       const extraArgs = cliExtraArgs
@@ -268,14 +309,26 @@ export function SettingsModal() {
         .map((s) => s.trim())
         .filter(Boolean);
       const updated = await api.chatUpdateConfig({
+        provider: chatProvider,
+        base_url: chatBaseUrl.trim(),
+        api_key: !clearApiKey && chatApiKey.trim() ? chatApiKey.trim() : undefined,
+        clear_api_key: clearApiKey,
         cli_command: cliCommand.trim(),
         extra_args: extraArgs,
         model: cliModel.trim(),
       });
       setChatHealth(updated);
-      notify(`AI 채팅 CLI 설정 저장 완료 (${updated.mode === 'cli' ? 'CLI 연결됨' : '로컬 RAG 폴백'})`);
+      setChatProvider((updated.provider || chatProvider) as ChatProvider);
+      setChatBaseUrl(updated.base_url || '');
+      setChatApiKey('');
+      notify(
+        tx(
+          `AI 채팅 설정 저장 완료 (${updated.mode})`,
+          `AI chat settings saved (${updated.mode})`
+        )
+      );
     } catch (err) {
-      notify(`AI 채팅 CLI 설정 저장 실패: ${String(err)}`, 'error');
+      notify(`${tx('AI 채팅 설정 저장 실패', 'Failed to save AI chat settings')}: ${String(err)}`, 'error');
     } finally {
       setSavingChatCfg(false);
     }
@@ -337,9 +390,14 @@ export function SettingsModal() {
       setPlugins((prev) => prev.map((p) => (p.id === plugin.id ? res.plugin : p)));
       setPluginEnabledLocal(plugin.id, Boolean(res.plugin.valid && res.plugin.enabled));
       await refreshWorkspacePlugins();
-      notify(`${plugin.name} ${nextEnabled ? '활성화' : '비활성화'} 완료`);
+      notify(
+        tx(
+          `${plugin.name} ${nextEnabled ? '활성화' : '비활성화'} 완료`,
+          `${plugin.name} ${nextEnabled ? 'enabled' : 'disabled'}`
+        )
+      );
     } catch (err) {
-      notify(`플러그인 상태 변경 실패: ${String(err)}`, 'error');
+      notify(`${tx('플러그인 상태 변경 실패', 'Failed to toggle plugin')}: ${String(err)}`, 'error');
     }
   };
 
@@ -482,6 +540,51 @@ export function SettingsModal() {
                   <div className="insp-card-sub">
                     {tx('옵시디언 호환', 'Obsidian compat')}: {tx('인라인 제목', 'Inline title')} {config?.showInlineTitle ? 'ON' : 'OFF'} · {tx('링크 자동갱신', 'Auto-update links')} {config?.alwaysUpdateLinks ? 'ON' : 'OFF'} · {tx('`_sub` 숨김', 'Hide `_sub`')} {config?.hideSubFolders ? 'ON' : 'OFF'}
                   </div>
+                  {desktopEnabled && recentVaults.length > 0 && (
+                    <div style={{ borderTop: '1px solid var(--border-subtle)', marginTop: 6, paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--text-muted)' }}>
+                        {tx('최근 볼트', 'Recent Vaults')}
+                      </div>
+                      {recentVaults.map((rv) => {
+                        const isCurrent = (config?.vault_root || '').toLowerCase() === rv.path.toLowerCase();
+                        return (
+                          <div
+                            key={rv.path}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 8,
+                              fontSize: 11.5,
+                              padding: '3px 0',
+                            }}
+                          >
+                            <div style={{ minWidth: 0, overflow: 'hidden' }}>
+                              <div style={{ fontWeight: isCurrent ? 600 : 500, color: isCurrent ? 'var(--text-bright)' : 'var(--text-normal)' }}>
+                                {rv.name}
+                              </div>
+                              <div style={{ fontSize: 10.5, color: 'var(--text-faint)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {rv.path}
+                              </div>
+                            </div>
+                            {isCurrent ? (
+                              <span className="chip ok" style={{ flexShrink: 0 }}>{tx('현재', 'Current')}</span>
+                            ) : (
+                              <button
+                                type="button"
+                                className="ui-btn"
+                                style={{ padding: '2px 8px', fontSize: 11, flexShrink: 0 }}
+                                disabled={changingVault || !rv.exists}
+                                onClick={() => void handleSwitchRecentVault(rv.path)}
+                              >
+                                {rv.exists ? tx('전환', 'Switch') : tx('없음', 'Missing')}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
 
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -731,8 +834,16 @@ export function SettingsModal() {
                       <span>{tx('AI 채팅 연결', 'AI Chat Connection')}</span>
                     </div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span className={`chip ${chatHealth?.mode === 'cli' ? 'ok' : 'warn'}`}>
-                        {chatHealth?.mode === 'cli' ? tx('AI 연결됨', 'CLI Connected') : tx('기본 요약 모드', 'Summary Fallback')}
+                      <span className={`chip ${chatHealth?.mode && chatHealth.mode !== 'rag-fallback' && chatHealth.mode !== 'disabled' ? 'ok' : 'warn'}`}>
+                        {chatHealth?.mode === 'ollama'
+                          ? 'Ollama'
+                          : chatHealth?.mode === 'openai-compatible'
+                            ? 'OpenAI API'
+                            : chatHealth?.mode === 'anthropic'
+                              ? 'Claude API'
+                              : chatHealth?.mode === 'cli'
+                                ? tx('CLI 연결됨', 'CLI Connected')
+                                : tx('기본 요약 모드', 'Summary Fallback')}
                       </span>
                       <button
                         className="ui-btn"
@@ -746,53 +857,137 @@ export function SettingsModal() {
                     </div>
                   </div>
                   <div className="insp-card" style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 8 }}>
-                    <div className="insp-card-sub">
-                      {tx('감지된 실행 파일', 'Detected binary')}: {chatHealth?.detected_cli || tx('없음 (gemini 또는 agy CLI 설치 필요)', 'None (install gemini or agy CLI)')}
-                    </div>
-                    {chatHealth?.mode !== 'cli' && chatHealth?.install_hint && (
-                      <div style={{ fontSize: 11.5, color: 'rgb(var(--color-orange-rgb))', lineHeight: 1.45 }}>
-                        {chatHealth.install_hint}
-                      </div>
-                    )}
-                    <details style={{ fontSize: 12 }}>
-                      <summary style={{ cursor: 'pointer', color: 'var(--text-muted)', fontWeight: 600, padding: '2px 0' }}>
-                        {tx('고급 CLI 옵션 (개발자용)', 'Advanced CLI Options')}
-                      </summary>
-                      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
-                        <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
-                          <span>{tx('CLI 명령 (비우면 자동 감지, 허용: gemini, agy)', 'CLI command (blank for auto-detect, allowed: gemini, agy)')}</span>
-                          <input
-                            className="ui-input"
-                            placeholder={tx('예: gemini 또는 agy', 'e.g. gemini or agy')}
-                            value={cliCommand}
-                            onChange={(e) => setCliCommand(e.target.value)}
-                          />
-                        </label>
-                        <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
-                          <span>{tx('추가 인자 (공백 구분, 허용: --sandbox, -s, --output-format stream-json/text)', 'Extra args (space-separated, allowed: --sandbox, -s, --output-format stream-json/text)')}</span>
-                          <input
-                            className="ui-input"
-                            placeholder={tx('예: --sandbox', 'e.g. --sandbox')}
-                            value={cliExtraArgs}
-                            onChange={(e) => setCliExtraArgs(e.target.value)}
-                          />
-                        </label>
-                      </div>
-                    </details>
-                    <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end' }}>
-                      <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3, flex: 1 }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                        <span>{tx('채팅 프로바이더', 'Chat Provider')}</span>
+                        <select
+                          className="ui-input"
+                          value={chatProvider}
+                          onChange={(e) => {
+                            const next = e.target.value as ChatProvider;
+                            setChatProvider(next);
+                            if (next === 'ollama' && !chatBaseUrl) setChatBaseUrl('http://127.0.0.1:11434');
+                            if (next === 'openai-compatible' && !chatBaseUrl) setChatBaseUrl('https://api.openai.com/v1');
+                            if (next === 'anthropic' && !chatBaseUrl) setChatBaseUrl('https://api.anthropic.com');
+                          }}
+                        >
+                          <option value="rag-fallback">{tx('로컬 RAG 요약 (외부 LLM 없음)', 'Local RAG Summary (no LLM)')}</option>
+                          <option value="ollama">{tx('Ollama (로컬 HTTP)', 'Ollama (Local HTTP)')}</option>
+                          <option value="openai-compatible">{tx('OpenAI 호환 API (BYOK)', 'OpenAI-Compatible API (BYOK)')}</option>
+                          <option value="anthropic">Anthropic Claude API</option>
+                          <option value="cli">{tx('CLI (gemini / agy / claude / codex)', 'CLI (gemini / agy / claude / codex)')}</option>
+                        </select>
+                      </label>
+                      <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
                         <span>{tx('모델명 (선택)', 'Model name (optional)')}</span>
                         <input
                           className="ui-input"
-                          placeholder={tx('예: gemini-2.5-pro', 'e.g. gemini-2.5-pro')}
+                          disabled={chatProvider === 'rag-fallback'}
+                          placeholder={
+                            chatProvider === 'ollama'
+                              ? 'llama3.1'
+                              : chatProvider === 'anthropic'
+                                ? 'claude-sonnet-4-20250514'
+                                : chatProvider === 'openai-compatible'
+                                  ? 'gpt-4o-mini'
+                                  : 'gemini-2.5-pro'
+                          }
                           value={cliModel}
                           onChange={(e) => setCliModel(e.target.value)}
                         />
                       </label>
+                    </div>
+
+                    {(chatProvider === 'ollama' || chatProvider === 'openai-compatible' || chatProvider === 'anthropic') && (
+                      <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                        <span>Base URL</span>
+                        <input
+                          className="ui-input"
+                          placeholder={
+                            chatProvider === 'ollama'
+                              ? 'http://127.0.0.1:11434'
+                              : chatProvider === 'anthropic'
+                                ? 'https://api.anthropic.com'
+                                : 'https://api.openai.com/v1'
+                          }
+                          value={chatBaseUrl}
+                          onChange={(e) => setChatBaseUrl(e.target.value)}
+                        />
+                      </label>
+                    )}
+
+                    {(chatProvider === 'openai-compatible' || chatProvider === 'anthropic') && (
+                      <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                        <span>
+                          {tx('API 키', 'API Key')}
+                          {chatHealth?.has_api_key ? ` · ${tx('저장됨', 'saved')}` : ''}
+                        </span>
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <input
+                            type="password"
+                            className="ui-input"
+                            style={{ flex: 1 }}
+                            placeholder={chatHealth?.has_api_key ? tx('변경 시에만 입력', 'Enter only to replace') : 'sk-...'}
+                            value={chatApiKey}
+                            onChange={(e) => setChatApiKey(e.target.value)}
+                          />
+                          {chatHealth?.has_api_key && (
+                            <button
+                              type="button"
+                              className="ui-btn"
+                              disabled={savingChatCfg}
+                              onClick={() => void handleSaveChatConfig(true)}
+                            >
+                              {tx('키 삭제', 'Clear Key')}
+                            </button>
+                          )}
+                        </div>
+                      </label>
+                    )}
+
+                    {chatProvider === 'cli' && (
+                      <>
+                        <div className="insp-card-sub">
+                          {tx('감지된 실행 파일', 'Detected binary')}: {chatHealth?.detected_cli || tx('없음 (gemini, agy, claude, codex 설치 필요)', 'None (install gemini, agy, claude, or codex)')}
+                        </div>
+                        {chatHealth?.mode !== 'cli' && chatHealth?.install_hint && (
+                          <div style={{ fontSize: 11.5, color: 'rgb(var(--color-orange-rgb))', lineHeight: 1.45 }}>
+                            {chatHealth.install_hint}
+                          </div>
+                        )}
+                        <details style={{ fontSize: 12 }}>
+                          <summary style={{ cursor: 'pointer', color: 'var(--text-muted)', fontWeight: 600, padding: '2px 0' }}>
+                            {tx('고급 CLI 옵션 (개발자용)', 'Advanced CLI Options')}
+                          </summary>
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                            <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                              <span>{tx('CLI 명령 (비우면 자동 감지, 허용: gemini, agy, claude, codex)', 'CLI command (blank for auto-detect, allowed: gemini, agy, claude, codex)')}</span>
+                              <input
+                                className="ui-input"
+                                placeholder={tx('예: gemini, agy, claude, codex', 'e.g. gemini, agy, claude, codex')}
+                                value={cliCommand}
+                                onChange={(e) => setCliCommand(e.target.value)}
+                              />
+                            </label>
+                            <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 3 }}>
+                              <span>{tx('추가 인자 (공백 구분, 허용: --sandbox, -s, --output-format stream-json/text, --verbose)', 'Extra args (space-separated, allowed: --sandbox, -s, --output-format stream-json/text, --verbose)')}</span>
+                              <input
+                                className="ui-input"
+                                placeholder={tx('예: --sandbox', 'e.g. --sandbox')}
+                                value={cliExtraArgs}
+                                onChange={(e) => setCliExtraArgs(e.target.value)}
+                              />
+                            </label>
+                          </div>
+                        </details>
+                      </>
+                    )}
+
+                    <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
                       <button
                         className="ui-btn primary"
                         disabled={savingChatCfg}
-                        onClick={() => void handleSaveChatConfig()}
+                        onClick={() => void handleSaveChatConfig(false)}
                       >
                         {tx('저장', 'Save')}
                       </button>

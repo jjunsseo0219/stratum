@@ -6,6 +6,7 @@ import type {
   ChatContextScope,
   ChatHealth,
   ChatMessage,
+  ChatProvider,
   ChatSessionSummary,
   ChronicleResponse,
   ChronicleRetrospectiveResponse,
@@ -122,10 +123,25 @@ export class ApiError extends Error {
   }
 }
 
+function getActiveLocaleHeader(): 'ko' | 'en' {
+  try {
+    if (typeof window !== 'undefined') {
+      const saved = window.localStorage?.getItem('stratum:lang');
+      if (saved === 'ko' || saved === 'en') return saved;
+      const nav = (window.navigator?.language || '').toLowerCase();
+      return nav.startsWith('ko') ? 'ko' : 'en';
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return 'en';
+}
+
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   await initApiClient();
   const isFormData = typeof FormData !== 'undefined' && init?.body instanceof FormData;
   const headers: Record<string, string> = {
+    'Accept-Language': getActiveLocaleHeader(),
     ...(init?.body && !isFormData ? { 'Content-Type': 'application/json' } : {}),
     ...(authToken ? { 'X-Stratum-Token': authToken } : {}),
     ...((init?.headers as Record<string, string>) || {}),
@@ -362,10 +378,22 @@ export const api = {
     );
   },
   chatHealth: () => req<ChatHealth>('/api/chat/health'),
-  chatUpdateConfig: (cfg: { cli_command?: string; extra_args?: string[]; model?: string }) =>
+  chatUpdateConfig: (cfg: {
+    provider?: ChatProvider;
+    base_url?: string;
+    api_key?: string;
+    clear_api_key?: boolean;
+    cli_command?: string;
+    extra_args?: string[];
+    model?: string;
+  }) =>
     req<{ ok: boolean } & ChatHealth>('/api/chat/config', {
       method: 'POST',
       body: JSON.stringify(cfg),
+    }),
+  chatTest: () =>
+    req<{ ok: boolean; provider: string; mode: string; detail: string }>('/api/chat/test', {
+      method: 'POST',
     }),
   chatSessions: () => req<{ sessions: ChatSessionSummary[] }>('/api/chat/sessions'),
   chatSessionMessages: (sessionId: string) =>
@@ -475,7 +503,8 @@ export interface ChatStreamHandlers {
   onMeta?: (payload: {
     session_id: string;
     backend_id: string;
-    mode: 'cli' | 'rag-fallback';
+    provider?: ChatProvider;
+    mode: 'cli' | 'ollama' | 'openai-compatible' | 'anthropic' | 'rag-fallback' | 'disabled';
     citation_count: number;
     user_message: ChatMessage;
   }) => void;
@@ -486,20 +515,22 @@ export interface ChatStreamHandlers {
 }
 
 export async function streamChat(
-  payload: { session_id?: string; prompt: string; scope?: ChatContextScope },
+  payload: { session_id?: string; prompt: string; scope?: ChatContextScope; lang?: 'ko' | 'en' },
   handlers: ChatStreamHandlers,
   signal?: AbortSignal
 ): Promise<void> {
   await initApiClient();
+  const activeLang = payload.lang || getActiveLocaleHeader();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'text/event-stream',
+    'Accept-Language': activeLang,
     ...(authToken ? { 'X-Stratum-Token': authToken } : {}),
   };
   const res = await fetch(`${baseUrl}/api/chat/stream`, {
     method: 'POST',
     headers,
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ ...payload, lang: activeLang }),
     signal,
   });
   if (!res.ok) {
@@ -535,7 +566,7 @@ export async function streamChat(
       if (eventName === 'meta') handlers.onMeta?.(parsed);
       else if (eventName === 'citation') handlers.onCitation?.(parsed as ChatCitation);
       else if (eventName === 'token') handlers.onToken?.(String(parsed.delta || ''));
-      else if (eventName === 'error') handlers.onError?.(String(parsed.error || '알 수 없는 오류'));
+      else if (eventName === 'error') handlers.onError?.(String(parsed.error || (activeLang === 'ko' ? '알 수 없는 오류' : 'Unknown error')));
       else if (eventName === 'done') handlers.onDone?.(parsed);
     } catch {
       // ignore malformed SSE chunk

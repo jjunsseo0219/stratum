@@ -17,6 +17,15 @@ contextBridge.exposeInMainWorld('stratum', {
     ipcRenderer.invoke('stratum:pick-inbox-file', pluginId),
   pickVaultFolder: (): Promise<{ ok: boolean; canceled?: boolean; vaultRoot?: string; error?: string }> =>
     ipcRenderer.invoke('stratum:pick-vault-folder'),
+  listRecentVaults: (): Promise<{
+    ok: boolean;
+    current: string;
+    vaults: { path: string; name: string; lastOpenedAt: string; exists: boolean }[];
+  }> => ipcRenderer.invoke('stratum:list-recent-vaults'),
+  switchVault: (targetPath: string): Promise<{ ok: boolean; vaultRoot?: string; error?: string }> =>
+    ipcRenderer.invoke('stratum:switch-vault', targetPath),
+  setLocale: (locale: 'ko' | 'en'): Promise<{ ok: boolean; locale?: 'ko' | 'en' }> =>
+    ipcRenderer.invoke('stratum:set-locale', locale),
   openVaultFolder: (): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('stratum:open-vault-folder'),
   trashFile: (relPath: string): Promise<{ ok: boolean; error?: string }> =>

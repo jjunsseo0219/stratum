@@ -97,18 +97,53 @@ def get_vault_root() -> Path:
     return Path(raw).resolve()
 
 
+def get_vault_id(vault_root: Path | str | None = None) -> str:
+    """Return a deterministic 12-char SHA-256 ID for a normalized vault path."""
+    resolved = Path(vault_root if vault_root is not None else get_vault_root()).resolve()
+    norm = str(resolved).replace("\\", "/")
+    if _is_windows():
+        norm = norm.lower()
+    norm = norm.rstrip("/") or "/"
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:12]
+
+
+def get_vault_data_dir(vault_root: Path | str | None = None) -> Path:
+    """Return the isolated per-vault storage directory under APP_DATA_DIR/vaults/<id>."""
+    return (get_app_data_dir() / "vaults" / get_vault_id(vault_root)).resolve()
+
+
+def get_proposals_dir() -> Path:
+    raw = os.environ.get("STRATUM_PROPOSALS_DIR") or str(get_vault_data_dir() / "proposals")
+    return Path(raw).resolve()
+
+
+def get_inbox_index_file() -> Path:
+    raw = os.environ.get("STRATUM_INBOX_INDEX_FILE") or str(get_vault_data_dir() / "inbox-index.json")
+    return Path(raw).resolve()
+
+
+def get_automation_config_file() -> Path:
+    raw = os.environ.get("STRATUM_AUTOMATION_CONFIG_FILE") or str(get_vault_data_dir() / "automation-config.json")
+    return Path(raw).resolve()
+
+
+def get_automation_log_file() -> Path:
+    raw = os.environ.get("STRATUM_AUTOMATION_LOG_FILE") or str(get_vault_data_dir() / "automation-log.jsonl")
+    return Path(raw).resolve()
+
+
 def get_inbox_dir() -> Path:
-    raw = os.environ.get("STRATUM_INBOX_DIR") or str(get_app_data_dir() / "inbox")
+    raw = os.environ.get("STRATUM_INBOX_DIR") or str(get_vault_data_dir() / "inbox")
     return Path(raw).resolve()
 
 
 def get_handoff_dir() -> Path:
-    raw = os.environ.get("STRATUM_HANDOFF_DIR") or str(get_app_data_dir() / "handoff")
+    raw = os.environ.get("STRATUM_HANDOFF_DIR") or str(get_vault_data_dir() / "handoff")
     return Path(raw).resolve()
 
 
 def get_proposals_backup_dir() -> Path:
-    raw = os.environ.get("STRATUM_PROPOSALS_BACKUP_DIR") or str(get_app_data_dir() / "audit" / "proposals")
+    raw = os.environ.get("STRATUM_PROPOSALS_BACKUP_DIR") or str(get_vault_data_dir() / "audit" / "proposals")
     return Path(raw).resolve()
 
 
@@ -493,7 +528,7 @@ def propose_edit(
         "user_edit_diff_lines": [],
         "user_edit_stats": {"added": 0, "removed": 0},
     }
-    proposals_dir = get_app_data_dir() / "proposals"
+    proposals_dir = get_proposals_dir()
     proposals_dir.mkdir(parents=True, exist_ok=True)
     fp = proposals_dir / f"{proposal_id}.json"
     raw_json = json.dumps(record, ensure_ascii=False, indent=2)
@@ -511,7 +546,6 @@ def propose_edit(
 
 
 def list_pending_reviews() -> dict[str, Any]:
-    app_data = get_app_data_dir()
     vault_root = get_vault_root()
     live_mode = False
 
@@ -521,7 +555,7 @@ def list_pending_reviews() -> dict[str, Any]:
         pending_proposals = list(res_p.get("proposals") or [])
     else:
         pending_proposals = []
-        p_dir = app_data / "proposals"
+        p_dir = get_proposals_dir()
         if p_dir.is_dir():
             for fp in p_dir.glob("*.json"):
                 try:
@@ -538,7 +572,7 @@ def list_pending_reviews() -> dict[str, Any]:
         queued_inbox = list(res_i.get("items") or [])
     else:
         queued_inbox = []
-        idx_file = app_data / "inbox-index.json"
+        idx_file = get_inbox_index_file()
         if idx_file.is_file():
             try:
                 idx_data = json.loads(idx_file.read_text(encoding="utf-8"))
@@ -609,7 +643,7 @@ def inbox_submit(file_path: str, plugin_id: str = "exam-analyzer", copy_to_inbox
 
     # Offline fallback: write 100% InboxService-compatible JSON directly
     sha256 = _sha256_file(src)
-    idx_file = get_app_data_dir() / "inbox-index.json"
+    idx_file = get_inbox_index_file()
     idx_data: dict[str, Any] = {"items": []}
     if idx_file.is_file():
         try:
@@ -1157,9 +1191,8 @@ def automation_status(limit: int = 20) -> dict[str, Any]:
     if not res.get("offline"):
         return {"ok": False, "mode": "live", "error": res.get("error", ""), "status": res.get("status")}
 
-    app_data = get_app_data_dir()
-    cfg_file = app_data / "automation-config.json"
-    log_file = app_data / "automation-log.jsonl"
+    cfg_file = get_automation_config_file()
+    log_file = get_automation_log_file()
     cfg: dict[str, Any] = {}
     if cfg_file.is_file():
         try:
@@ -1250,7 +1283,7 @@ def record_direct_edit(
         "user_edit_stats": {"added": 0, "removed": 0},
         "resolution_note": f"direct-write via {source} ({mode})",
     }
-    proposals_dir = get_app_data_dir() / "proposals"
+    proposals_dir = get_proposals_dir()
     proposals_dir.mkdir(parents=True, exist_ok=True)
     fp = proposals_dir / f"{proposal_id}.json"
     raw_json = json.dumps(record, ensure_ascii=False, indent=2)
@@ -1455,7 +1488,7 @@ def _offline_build_chronicle(
                     "is_decision": False,
                 })
 
-        proposals_dir = get_app_data_dir() / "proposals"
+        proposals_dir = get_proposals_dir()
         if proposals_dir.is_dir():
             for fp in sorted(proposals_dir.glob("*.json")):
                 try:

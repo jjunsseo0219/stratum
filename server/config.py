@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
+import shutil
 import time
+from datetime import datetime
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -111,54 +114,186 @@ def verify_scoped_ticket(ticket: str, expected_scope: str) -> bool:
     return hmac.compare_digest(sig, expected_sig)
 
 APP_DATA_DIR = get_app_data_dir()
+VAULT_DATA_DIR = APP_DATA_DIR
 DEFAULT_INBOX_DIR = str(APP_DATA_DIR / "inbox")
 DEFAULT_HANDOFF_DIR = str(APP_DATA_DIR / "handoff")
 DEFAULT_PROPOSALS_BACKUP_DIR = str(APP_DATA_DIR / "audit" / "proposals")
-RECOVERY_DIR = Path(
-    os.environ.get("STRATUM_RECOVERY_DIR", str(APP_DATA_DIR / "recovery"))
-).resolve()
-PROPOSALS_DIR = Path(
-    os.environ.get("STRATUM_PROPOSALS_DIR", str(APP_DATA_DIR / "proposals"))
-).resolve()
-PROPOSALS_BACKUP_DIR = Path(
-    os.environ.get("STRATUM_PROPOSALS_BACKUP_DIR", DEFAULT_PROPOSALS_BACKUP_DIR)
-).resolve()
-PLUGIN_STATE_FILE = Path(
-    os.environ.get("STRATUM_PLUGIN_STATE_FILE", str(APP_DATA_DIR / "plugin-state.json"))
-).resolve()
+RECOVERY_DIR = APP_DATA_DIR / "recovery"
+PROPOSALS_DIR = APP_DATA_DIR / "proposals"
+PROPOSALS_BACKUP_DIR = Path(DEFAULT_PROPOSALS_BACKUP_DIR)
+PLUGIN_STATE_FILE = APP_DATA_DIR / "plugin-state.json"
 PLUGINS_DIR = Path(
     os.environ.get("STRATUM_PLUGINS_DIR", str(PROJECT_ROOT / "plugins"))
 ).resolve()
-USER_PLUGINS_DIR = Path(
-    os.environ.get("STRATUM_USER_PLUGINS_DIR", str(APP_DATA_DIR / "plugins"))
-).resolve()
-INBOX_DIR = Path(
-    os.environ.get("STRATUM_INBOX_DIR", DEFAULT_INBOX_DIR)
-).resolve()
-INBOX_INDEX_FILE = Path(
-    os.environ.get("STRATUM_INBOX_INDEX_FILE", str(APP_DATA_DIR / "inbox-index.json"))
-).resolve()
-CHAT_DIR = Path(
-    os.environ.get("STRATUM_CHAT_DIR", str(APP_DATA_DIR / "chat"))
-).resolve()
-CHAT_CONFIG_FILE = Path(
-    os.environ.get("STRATUM_CHAT_CONFIG_FILE", str(APP_DATA_DIR / "chat-config.json"))
-).resolve()
-HANDOFF_DIR = Path(
-    os.environ.get("STRATUM_HANDOFF_DIR", DEFAULT_HANDOFF_DIR)
-).resolve()
-AUTOMATION_CONFIG_FILE = Path(
-    os.environ.get("STRATUM_AUTOMATION_CONFIG_FILE", str(APP_DATA_DIR / "automation-config.json"))
-).resolve()
-AUTOMATION_LOG_FILE = Path(
-    os.environ.get("STRATUM_AUTOMATION_LOG_FILE", str(APP_DATA_DIR / "automation-log.jsonl"))
-).resolve()
-SEARCH_INDEX_FILE = Path(
-    os.environ.get("STRATUM_SEARCH_INDEX_FILE", str(APP_DATA_DIR / "cache" / "vault_index.sqlite"))
-).resolve()
-SEARCH_CONFIG_FILE = Path(
-    os.environ.get("STRATUM_SEARCH_CONFIG_FILE", str(APP_DATA_DIR / "search-config.json"))
-).resolve()
+USER_PLUGINS_DIR = APP_DATA_DIR / "plugins"
+INBOX_DIR = Path(DEFAULT_INBOX_DIR)
+INBOX_INDEX_FILE = APP_DATA_DIR / "inbox-index.json"
+CHAT_DIR = APP_DATA_DIR / "chat"
+CHAT_CONFIG_FILE = APP_DATA_DIR / "chat-config.json"
+HANDOFF_DIR = Path(DEFAULT_HANDOFF_DIR)
+AUTOMATION_CONFIG_FILE = APP_DATA_DIR / "automation-config.json"
+AUTOMATION_LOG_FILE = APP_DATA_DIR / "automation-log.jsonl"
+SEARCH_INDEX_FILE = APP_DATA_DIR / "cache" / "vault_index.sqlite"
+SEARCH_CONFIG_FILE = APP_DATA_DIR / "search-config.json"
+
+_LEGACY_DIRS = ("recovery", "proposals", "chat", "inbox", "handoff", "audit/proposals")
+_LEGACY_FILES = ("cache/vault_index.sqlite", "inbox-index.json", "automation-config.json", "automation-log.jsonl")
+
+
+def get_vault_id(vault_root: Path | str | None = None) -> str:
+    """Return a deterministic 12-char SHA-256 ID for a normalized vault path."""
+    resolved = Path(vault_root if vault_root is not None else VAULT_ROOT).resolve()
+    norm = str(resolved).replace("\\", "/")
+    if _is_windows():
+        norm = norm.lower()
+    norm = norm.rstrip("/") or "/"
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:12]
+
+
+def get_vault_data_dir(
+    vault_root: Path | str | None = None,
+    app_data_dir: Path | None = None,
+) -> Path:
+    """Return the isolated per-vault storage directory under APP_DATA_DIR/vaults/<id>."""
+    base = (app_data_dir if app_data_dir is not None else APP_DATA_DIR).resolve()
+    return (base / "vaults" / get_vault_id(vault_root)).resolve()
+
+
+def migrate_legacy_global_state_if_needed(
+    vault_root: Path | str | None = None,
+    app_data_dir: Path | None = None,
+) -> bool:
+    """Copy legacy global APP_DATA_DIR state once into the first vault's isolated folder."""
+    try:
+        base = (app_data_dir if app_data_dir is not None else APP_DATA_DIR).resolve()
+        resolved_vault = Path(vault_root if vault_root is not None else VAULT_ROOT).resolve()
+        vdir = get_vault_data_dir(resolved_vault, base)
+        global_marker = base / ".legacy-migrated"
+        vault_marker = vdir / ".migrated"
+        if global_marker.is_file() or vault_marker.is_file():
+            return False
+
+        existing_dirs = [rel for rel in _LEGACY_DIRS if (base / rel).is_dir()]
+        existing_files = [rel for rel in _LEGACY_FILES if (base / rel).is_file()]
+        if not existing_dirs and not existing_files:
+            return False
+
+        meta = json.dumps(
+            {
+                "vault_id": get_vault_id(resolved_vault),
+                "vault_root": str(resolved_vault),
+                "migrated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+
+        # If target vault already holds isolated data, mark it without overwriting.
+        if any((vdir / rel).exists() for rel in (*_LEGACY_DIRS, *_LEGACY_FILES)):
+            vdir.mkdir(parents=True, exist_ok=True)
+            vault_marker.write_text(meta, encoding="utf-8", newline="\n")
+            return False
+
+        vdir.mkdir(parents=True, exist_ok=True)
+        for rel in existing_dirs:
+            shutil.copytree(base / rel, vdir / rel, dirs_exist_ok=True)
+        for rel in existing_files:
+            dst = vdir / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(base / rel, dst)
+
+        vault_marker.write_text(meta, encoding="utf-8", newline="\n")
+        global_marker.write_text(meta, encoding="utf-8", newline="\n")
+        return True
+    except OSError:
+        return False
+
+
+def configure_vault_paths(
+    vault_root: Path | str | None = None,
+    app_data_dir: Path | None = None,
+    *,
+    migrate_legacy: bool = False,
+) -> Path:
+    """Recompute global and per-vault paths while letting explicit STRATUM_* env vars win."""
+    global VAULT_ROOT, APP_DATA_DIR, VAULT_DATA_DIR
+    global DEFAULT_INBOX_DIR, DEFAULT_HANDOFF_DIR, DEFAULT_PROPOSALS_BACKUP_DIR
+    global RECOVERY_DIR, PROPOSALS_DIR, PROPOSALS_BACKUP_DIR
+    global PLUGIN_STATE_FILE, PLUGINS_DIR, USER_PLUGINS_DIR
+    global INBOX_DIR, INBOX_INDEX_FILE, CHAT_DIR, CHAT_CONFIG_FILE
+    global HANDOFF_DIR, AUTOMATION_CONFIG_FILE, AUTOMATION_LOG_FILE
+    global SEARCH_INDEX_FILE, SEARCH_CONFIG_FILE
+
+    if vault_root is not None:
+        VAULT_ROOT = Path(vault_root).resolve()
+    else:
+        VAULT_ROOT = Path(os.environ.get("STRATUM_VAULT", DEFAULT_VAULT_ROOT)).resolve()
+
+    if app_data_dir is not None:
+        APP_DATA_DIR = Path(app_data_dir).resolve()
+    else:
+        APP_DATA_DIR = get_app_data_dir()
+
+    VAULT_DATA_DIR = get_vault_data_dir(VAULT_ROOT, APP_DATA_DIR)
+    if migrate_legacy:
+        migrate_legacy_global_state_if_needed(VAULT_ROOT, APP_DATA_DIR)
+
+    # Global paths shared across vaults
+    PLUGIN_STATE_FILE = Path(
+        os.environ.get("STRATUM_PLUGIN_STATE_FILE", str(APP_DATA_DIR / "plugin-state.json"))
+    ).resolve()
+    PLUGINS_DIR = Path(
+        os.environ.get("STRATUM_PLUGINS_DIR", str(PROJECT_ROOT / "plugins"))
+    ).resolve()
+    USER_PLUGINS_DIR = Path(
+        os.environ.get("STRATUM_USER_PLUGINS_DIR", str(APP_DATA_DIR / "plugins"))
+    ).resolve()
+    CHAT_CONFIG_FILE = Path(
+        os.environ.get("STRATUM_CHAT_CONFIG_FILE", str(APP_DATA_DIR / "chat-config.json"))
+    ).resolve()
+    SEARCH_CONFIG_FILE = Path(
+        os.environ.get("STRATUM_SEARCH_CONFIG_FILE", str(APP_DATA_DIR / "search-config.json"))
+    ).resolve()
+
+    # Vault-isolated paths under APP_DATA_DIR/vaults/<vault-id>/
+    DEFAULT_INBOX_DIR = str(VAULT_DATA_DIR / "inbox")
+    DEFAULT_HANDOFF_DIR = str(VAULT_DATA_DIR / "handoff")
+    DEFAULT_PROPOSALS_BACKUP_DIR = str(VAULT_DATA_DIR / "audit" / "proposals")
+
+    RECOVERY_DIR = Path(
+        os.environ.get("STRATUM_RECOVERY_DIR", str(VAULT_DATA_DIR / "recovery"))
+    ).resolve()
+    PROPOSALS_DIR = Path(
+        os.environ.get("STRATUM_PROPOSALS_DIR", str(VAULT_DATA_DIR / "proposals"))
+    ).resolve()
+    PROPOSALS_BACKUP_DIR = Path(
+        os.environ.get("STRATUM_PROPOSALS_BACKUP_DIR", DEFAULT_PROPOSALS_BACKUP_DIR)
+    ).resolve()
+    INBOX_DIR = Path(
+        os.environ.get("STRATUM_INBOX_DIR", DEFAULT_INBOX_DIR)
+    ).resolve()
+    INBOX_INDEX_FILE = Path(
+        os.environ.get("STRATUM_INBOX_INDEX_FILE", str(VAULT_DATA_DIR / "inbox-index.json"))
+    ).resolve()
+    CHAT_DIR = Path(
+        os.environ.get("STRATUM_CHAT_DIR", str(VAULT_DATA_DIR / "chat"))
+    ).resolve()
+    HANDOFF_DIR = Path(
+        os.environ.get("STRATUM_HANDOFF_DIR", DEFAULT_HANDOFF_DIR)
+    ).resolve()
+    AUTOMATION_CONFIG_FILE = Path(
+        os.environ.get("STRATUM_AUTOMATION_CONFIG_FILE", str(VAULT_DATA_DIR / "automation-config.json"))
+    ).resolve()
+    AUTOMATION_LOG_FILE = Path(
+        os.environ.get("STRATUM_AUTOMATION_LOG_FILE", str(VAULT_DATA_DIR / "automation-log.jsonl"))
+    ).resolve()
+    SEARCH_INDEX_FILE = Path(
+        os.environ.get("STRATUM_SEARCH_INDEX_FILE", str(VAULT_DATA_DIR / "cache" / "vault_index.sqlite"))
+    ).resolve()
+    return VAULT_DATA_DIR
+
+
+configure_vault_paths(migrate_legacy=False)
 
 # Only allow writing/reading real queue.db embeddings when explicitly opted in via STRATUM_USE_RAG=1.
 USE_REAL_RAG = os.environ.get("STRATUM_USE_RAG", "").strip() == "1"

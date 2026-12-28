@@ -121,7 +121,6 @@ function resolvePythonCommand(): PythonCommand {
   };
 }
 let vaultRoot = resolveInitialVaultRoot();
-const INBOX_ROOT = path.resolve(process.env.STRATUM_INBOX_DIR || path.join(getAppDataDir(), 'inbox'));
 const DIST_ROOT = path.join(PROJECT_ROOT, 'dist');
 const SKIP_DIRS = new Set(['.git', '.obsidian', '.raw', '.archive', '.sub', 'node_modules', '__pycache__', '대화기록']);
 const SENSITIVE_KEYWORDS = [
@@ -205,8 +204,77 @@ function getAppDataDir(): string {
   return path.resolve(path.join(base, 'stratum'));
 }
 
+interface RecentVaultEntry {
+  path: string;
+  name: string;
+  lastOpenedAt: string;
+}
+
 interface AppConfig {
   vaultRoot?: string;
+  recentVaults?: RecentVaultEntry[];
+  locale?: 'ko' | 'en';
+}
+
+const MAX_RECENT_VAULTS = 10;
+
+function detectSystemLocale(): 'ko' | 'en' {
+  try {
+    const loc = Intl.DateTimeFormat().resolvedOptions().locale.toLowerCase();
+    return loc.startsWith('ko') ? 'ko' : 'en';
+  } catch {
+    return 'en';
+  }
+}
+
+let currentLocale: 'ko' | 'en' = (() => {
+  const saved = loadAppConfig().locale;
+  if (saved === 'ko' || saved === 'en') return saved;
+  return detectSystemLocale();
+})();
+
+function t(ko: string, en: string): string {
+  return currentLocale === 'en' ? en : ko;
+}
+
+function getVaultId(targetRoot: string = vaultRoot): string {
+  let norm = path.resolve(targetRoot).replace(/\\/g, '/');
+  if (process.platform === 'win32') {
+    norm = norm.toLowerCase();
+  }
+  norm = norm.replace(/\/+$/, '') || '/';
+  return crypto.createHash('sha256').update(norm, 'utf-8').digest('hex').slice(0, 12);
+}
+
+function getVaultDataDir(targetRoot: string = vaultRoot): string {
+  return path.resolve(path.join(getAppDataDir(), 'vaults', getVaultId(targetRoot)));
+}
+
+function getInboxRoot(): string {
+  const envInbox = process.env.STRATUM_INBOX_DIR?.trim();
+  if (envInbox) return path.resolve(envInbox);
+  return path.resolve(path.join(getVaultDataDir(), 'inbox'));
+}
+
+function normalizeVaultCompareKey(p: string): string {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function recordRecentVault(targetRoot: string): RecentVaultEntry[] {
+  const resolved = path.resolve(targetRoot);
+  const key = normalizeVaultCompareKey(resolved);
+  const cfg = loadAppConfig();
+  const prev = Array.isArray(cfg.recentVaults) ? cfg.recentVaults : [];
+  const filtered = prev.filter((item) => item && typeof item.path === 'string' && normalizeVaultCompareKey(item.path) !== key);
+  const entry: RecentVaultEntry = {
+    path: resolved,
+    name: path.basename(resolved) || resolved,
+    lastOpenedAt: new Date().toISOString(),
+  };
+  const next = [entry, ...filtered].slice(0, MAX_RECENT_VAULTS);
+  saveAppConfig({ ...cfg, vaultRoot: resolved, recentVaults: next });
+  return next;
 }
 
 function getAppConfigPath(): string {
@@ -348,7 +416,7 @@ function resolveSafeVaultOrInboxFile(inputPath: string): string | null {
   if (!inputPath || typeof inputPath !== 'string' || inputPath.includes('\0')) return null;
   if (!path.isAbsolute(inputPath)) return null;
   try {
-    const realInbox = fs.realpathSync(INBOX_ROOT);
+    const realInbox = fs.realpathSync(getInboxRoot());
     const realTarget = fs.realpathSync(path.resolve(inputPath));
     const rel = isWithinRealRoot(realInbox, realTarget);
     if (!rel || hasHiddenOrRestrictedSegment(rel, true) || isSensitiveRelPath(rel)) return null;
@@ -545,7 +613,7 @@ async function spawnBackend(): Promise<{ ready: Promise<void> }> {
   const ready = (async () => {
     const ok = await waitForBackend(url, 25000);
     if (!ok) {
-      throw new Error(`Python 로컬 브릿지 서버(${url}) 응답 시간 초과`);
+      throw new Error(t(`Python 로컬 브릿지 서버(${url}) 응답 시간 초과`, `Python local bridge server (${url}) timed out`));
     }
     if (proc.pid) {
       writeRuntimeFile(proc.pid);
@@ -710,26 +778,18 @@ ipcMain.handle('stratum:get-backend-config', async (ev) => {
   };
 });
 
-ipcMain.handle('stratum:pick-vault-folder', async (ev) => {
-  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
-  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '창을 찾을 수 없습니다.' };
-  const res = await dialog.showOpenDialog(mainWindow, {
-    title: '볼트(문서 폴더) 선택',
-    defaultPath: fs.existsSync(vaultRoot) ? vaultRoot : app.getPath('home'),
-    properties: ['openDirectory', 'createDirectory'],
-  });
-  if (res.canceled || res.filePaths.length === 0) {
-    return { ok: false, canceled: true };
-  }
-  const nextRoot = path.resolve(res.filePaths[0]);
+async function switchVaultTo(
+  nextRootRaw: string,
+): Promise<{ ok: boolean; vaultRoot?: string; error?: string }> {
+  const nextRoot = path.resolve(nextRootRaw);
   try {
     fs.mkdirSync(nextRoot, { recursive: true });
     if (!fs.statSync(nextRoot).isDirectory()) {
-      return { ok: false, error: '유효한 폴더가 아닙니다.' };
+      return { ok: false, error: t('유효한 폴더가 아닙니다.', 'Selected path is not a valid folder.') };
     }
     const prevRoot = vaultRoot;
     vaultRoot = nextRoot;
-    saveAppConfig({ ...loadAppConfig(), vaultRoot: nextRoot });
+    recordRecentVault(nextRoot);
     stopBackend();
     try {
       await startBackend();
@@ -737,7 +797,7 @@ ipcMain.handle('stratum:pick-vault-folder', async (ev) => {
       vaultRoot = prevRoot;
       saveAppConfig({ ...loadAppConfig(), vaultRoot: prevRoot });
       await startBackend().catch(() => {});
-      return { ok: false, error: `볼트 전환 실패: ${String(err)}` };
+      return { ok: false, error: t(`볼트 전환 실패: ${String(err)}`, `Failed to switch vault: ${String(err)}`) };
     }
     setTimeout(() => {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -746,12 +806,86 @@ ipcMain.handle('stratum:pick-vault-folder', async (ev) => {
     }, 150);
     return { ok: true, vaultRoot: nextRoot };
   } catch (err) {
-    return { ok: false, error: `볼트 폴더 변경 실패: ${String(err)}` };
+    return { ok: false, error: t(`볼트 폴더 변경 실패: ${String(err)}`, `Failed to change vault folder: ${String(err)}`) };
   }
+}
+
+ipcMain.handle('stratum:pick-vault-folder', async (ev) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: t('허용되지 않은 호출 출처입니다.', 'Untrusted IPC sender.') };
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: t('창을 찾을 수 없습니다.', 'Main window not found.') };
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: t('볼트(문서 폴더) 선택', 'Select Vault Folder'),
+    defaultPath: fs.existsSync(vaultRoot) ? vaultRoot : app.getPath('home'),
+    properties: ['openDirectory', 'createDirectory'],
+  });
+  if (res.canceled || res.filePaths.length === 0) {
+    return { ok: false, canceled: true };
+  }
+  return switchVaultTo(res.filePaths[0]);
+});
+
+ipcMain.handle('stratum:list-recent-vaults', (ev) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false, current: vaultRoot, vaults: [] };
+  const cfg = loadAppConfig();
+  const raw = Array.isArray(cfg.recentVaults) ? cfg.recentVaults : [];
+  const list = raw
+    .filter((item) => item && typeof item.path === 'string' && item.path.trim())
+    .map((item) => {
+      const resolved = path.resolve(item.path);
+      let exists = false;
+      try {
+        exists = fs.statSync(resolved).isDirectory();
+      } catch {
+        exists = false;
+      }
+      return {
+        path: resolved,
+        name: item.name || path.basename(resolved) || resolved,
+        lastOpenedAt: item.lastOpenedAt || '',
+        exists,
+      };
+    });
+  const currentKey = normalizeVaultCompareKey(vaultRoot);
+  if (!list.some((item) => normalizeVaultCompareKey(item.path) === currentKey)) {
+    list.unshift({
+      path: path.resolve(vaultRoot),
+      name: path.basename(vaultRoot) || vaultRoot,
+      lastOpenedAt: new Date().toISOString(),
+      exists: fs.existsSync(vaultRoot),
+    });
+  }
+  return { ok: true, current: path.resolve(vaultRoot), vaults: list };
+});
+
+ipcMain.handle('stratum:switch-vault', async (ev, targetPath: string) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: t('허용되지 않은 호출 출처입니다.', 'Untrusted IPC sender.') };
+  if (!targetPath || typeof targetPath !== 'string' || targetPath.includes('\0')) {
+    return { ok: false, error: t('유효한 볼트 경로가 아닙니다.', 'Invalid vault path.') };
+  }
+  const resolved = path.resolve(targetPath.trim());
+  try {
+    if (!fs.statSync(resolved).isDirectory()) {
+      return { ok: false, error: t('유효한 폴더가 아닙니다.', 'Selected path is not a valid folder.') };
+    }
+  } catch {
+    return { ok: false, error: t('볼트 폴더를 찾을 수 없습니다.', 'Vault folder does not exist.') };
+  }
+  if (normalizeVaultCompareKey(resolved) === normalizeVaultCompareKey(vaultRoot)) {
+    return { ok: true, vaultRoot: resolved };
+  }
+  return switchVaultTo(resolved);
+});
+
+ipcMain.handle('stratum:set-locale', (ev, nextLocale: string) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false };
+  const norm: 'ko' | 'en' = nextLocale === 'ko' ? 'ko' : 'en';
+  currentLocale = norm;
+  saveAppConfig({ ...loadAppConfig(), locale: norm });
+  return { ok: true, locale: norm };
 });
 
 ipcMain.handle('stratum:open-vault-folder', async (ev) => {
-  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: t('허용되지 않은 호출 출처입니다.', 'Untrusted IPC sender.') };
   try {
     fs.mkdirSync(vaultRoot, { recursive: true });
     const errMsg = await shell.openPath(vaultRoot);
@@ -763,14 +897,14 @@ ipcMain.handle('stratum:open-vault-folder', async (ev) => {
 });
 
 ipcMain.handle('stratum:trash-file', async (ev, relPath: string) => {
-  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: t('허용되지 않은 호출 출처입니다.', 'Untrusted IPC sender.') };
   const absPath = resolveSafeVaultFile(relPath);
-  if (!absPath) return { ok: false, error: '허용되지 않았거나 존재하지 않는 파일입니다.' };
+  if (!absPath) return { ok: false, error: t('허용되지 않았거나 존재하지 않는 파일입니다.', 'File not found or not allowed.') };
   try {
     await shell.trashItem(absPath);
     return { ok: true };
   } catch (err) {
-    return { ok: false, error: `휴지통 이동 실패: ${String(err)}` };
+    return { ok: false, error: t(`휴지통 이동 실패: ${String(err)}`, `Failed to move file to trash: ${String(err)}`) };
   }
 });
 
@@ -782,20 +916,26 @@ ipcMain.handle('stratum:open-external', async (ev, url: string) => {
 });
 
 ipcMain.handle('stratum:show-in-folder', (ev, relOrInboxPath: string) => {
-  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: t('허용되지 않은 호출 출처입니다.', 'Untrusted IPC sender.') };
   const absPath = resolveSafeVaultOrInboxFile(relOrInboxPath);
-  if (!absPath) return { ok: false, error: '허용되지 않았거나 존재하지 않는 파일입니다.' };
+  if (!absPath) return { ok: false, error: t('허용되지 않았거나 존재하지 않는 파일입니다.', 'File not found or not allowed.') };
   shell.showItemInFolder(absPath);
   return { ok: true };
 });
 
 ipcMain.handle('stratum:open-with-default-app', async (ev, relOrInboxPath: string) => {
-  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: t('허용되지 않은 호출 출처입니다.', 'Untrusted IPC sender.') };
   const absPath = resolveSafeVaultOrInboxFile(relOrInboxPath);
-  if (!absPath) return { ok: false, error: '허용되지 않았거나 존재하지 않는 파일입니다.' };
+  if (!absPath) return { ok: false, error: t('허용되지 않았거나 존재하지 않는 파일입니다.', 'File not found or not allowed.') };
   const ext = path.extname(absPath).toLowerCase();
   if (!SAFE_OPEN_EXTENSIONS.has(ext)) {
-    return { ok: false, error: `보안상 기본 앱으로 열 수 없는 파일 형식입니다: ${ext || '(확장자 없음)'}` };
+    return {
+      ok: false,
+      error: t(
+        `보안상 기본 앱으로 열 수 없는 파일 형식입니다: ${ext || '(확장자 없음)'}`,
+        `File type cannot be opened with the default app for security reasons: ${ext || '(no extension)'}`,
+      ),
+    };
   }
   const errMsg = await shell.openPath(absPath);
   if (errMsg) return { ok: false, error: errMsg };
@@ -803,13 +943,16 @@ ipcMain.handle('stratum:open-with-default-app', async (ev, relOrInboxPath: strin
 });
 
 ipcMain.handle('stratum:pick-inbox-file', async (ev, pluginId: string) => {
-  if (!isTrustedIpcSender(ev)) return { ok: false, error: '허용되지 않은 호출 출처입니다.' };
-  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: '창을 찾을 수 없습니다.' };
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: t('허용되지 않은 호출 출처입니다.', 'Untrusted IPC sender.') };
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: t('창을 찾을 수 없습니다.', 'Main window not found.') };
   const pid = pluginId === 'office-converter' ? 'office-converter' : 'exam-analyzer';
   const allowedExts = INBOX_PICKER_EXTS[pid];
   const subdir = INBOX_SUBDIRS[pid];
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: pid === 'exam-analyzer' ? '시험지 파일 선택' : '오피스·한글 문서 선택',
+    title:
+      pid === 'exam-analyzer'
+        ? t('시험지 파일 선택', 'Select Exam File')
+        : t('오피스·한글 문서 선택', 'Select Office / Document File'),
     properties: ['openFile'],
     filters: [{ name: 'Supported Documents', extensions: allowedExts }],
   });
@@ -819,14 +962,14 @@ ipcMain.handle('stratum:pick-inbox-file', async (ev, pluginId: string) => {
   try {
     const srcReal = fs.realpathSync(res.filePaths[0]);
     const st = fs.statSync(srcReal);
-    if (!st.isFile()) return { ok: false, error: '일반 파일만 선택할 수 있습니다.' };
-    if (st.size > MAX_PICKED_FILE_BYTES) return { ok: false, error: '파일 크기가 50MB를 초과합니다.' };
+    if (!st.isFile()) return { ok: false, error: t('일반 파일만 선택할 수 있습니다.', 'Only regular files can be selected.') };
+    if (st.size > MAX_PICKED_FILE_BYTES) return { ok: false, error: t('파일 크기가 50MB를 초과합니다.', 'File size exceeds 50 MB limit.') };
     const ext = path.extname(srcReal).toLowerCase().replace(/^\./, '');
-    if (!allowedExts.includes(ext)) return { ok: false, error: `지원하지 않는 확장자입니다: .${ext}` };
+    if (!allowedExts.includes(ext)) return { ok: false, error: t(`지원하지 않는 확장자입니다: .${ext}`, `Unsupported file extension: .${ext}`) };
     const baseName = path.basename(srcReal);
-    if (isSensitiveRelPath(baseName)) return { ok: false, error: '민감 파일은 투입할 수 없습니다.' };
+    if (isSensitiveRelPath(baseName)) return { ok: false, error: t('민감 파일은 투입할 수 없습니다.', 'Sensitive files cannot be submitted.') };
 
-    const targetDir = path.join(INBOX_ROOT, subdir);
+    const targetDir = path.join(getInboxRoot(), subdir);
     fs.mkdirSync(targetDir, { recursive: true });
     const realTargetDir = fs.realpathSync(targetDir);
     let dest = path.resolve(realTargetDir, baseName);
@@ -836,12 +979,12 @@ ipcMain.handle('stratum:pick-inbox-file', async (ev, pluginId: string) => {
       dest = path.resolve(realTargetDir, `${stem}_${hash}${path.extname(baseName)}`);
     }
     if (!isWithinRealRoot(realTargetDir, dest)) {
-      return { ok: false, error: '대상 경로가 유효하지 않습니다.' };
+      return { ok: false, error: t('대상 경로가 유효하지 않습니다.', 'Invalid target path.') };
     }
     await fs.promises.copyFile(srcReal, dest);
     return { ok: true, inboxPath: dest, filename: path.basename(dest) };
   } catch (err) {
-    return { ok: false, error: `파일 스테이징 실패: ${String(err)}` };
+    return { ok: false, error: t(`파일 스테이징 실패: ${String(err)}`, `Failed to stage file: ${String(err)}`) };
   }
 });
 
@@ -861,6 +1004,7 @@ ipcMain.on('stratum:start-file-drag', (ev, relPath: string) => {
 
 app.whenReady().then(async () => {
   try {
+    recordRecentVault(vaultRoot);
     if (!IS_DEV) {
       registerAppProtocol();
     }
@@ -869,7 +1013,7 @@ app.whenReady().then(async () => {
     installCspHeaders();
     await Promise.all([createWindow(), backendReadyPromise]);
   } catch (err) {
-    dialog.showErrorBox('Stratum 시작 오류', String(err));
+    dialog.showErrorBox(t('Stratum 시작 오류', 'Stratum Startup Error'), String(err));
     stopBackend();
     app.quit();
   }
@@ -883,7 +1027,7 @@ app.whenReady().then(async () => {
       }
       await createWindow();
     } catch (err) {
-      dialog.showErrorBox('Stratum 시작 오류', String(err));
+      dialog.showErrorBox(t('Stratum 시작 오류', 'Stratum Startup Error'), String(err));
     } finally {
       activatingWindow = false;
     }

@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Windows Python discovery**: Probe `py -3` and verify `sys.version_info >= (3, 11)` before falling back to `python` / `python3` in both `scripts/run-python.mjs` and `electron/main.ts`, avoiding the Windows Store alias stub (exit `9009`).
 
 ### Added
+- **Multi-vault isolation & switcher**: Isolate per-vault state (`cache/vault_index.sqlite`, `proposals/`, `audit/proposals/`, `recovery/`, `chat/`, `inbox/`, `inbox-index.json`, `handoff/`, `automation-config.json`, `automation-log.jsonl`) under `APP_DATA_DIR/vaults/<vault-id>/` with one-time non-destructive legacy migration, plus Electron Recent Vaults one-click switching (`stratum:list-recent-vaults`, `stratum:switch-vault`).
+- **Universal LLM chat providers**: Replaced single-plugin CLI coupling with a multi-provider registry (`rag-fallback`, `ollama`, `openai-compatible`, `anthropic`, and expanded CLI support for `gemini`, `agy`, `claude`, `codex`) featuring `POST /api/chat/test`, masked API key storage (`0o600`), and Settings UI configuration.
+- **Machine-readable API error codes**: Added `error_code` (`NOT_FOUND`, `FORBIDDEN`, `CONFLICT`, `ALREADY_EXISTS`, `INVALID_REQUEST`) to expected backend error responses while keeping unexpected HTTP 500 bodies redacted.
 - Cross-platform GitHub Actions CI workflow (`.github/workflows/ci.yml`) covering Ubuntu, Windows, macOS, and Python 3.12.
 - `pyproject.toml` with Ruff configuration and cleaned up existing unused imports/variables across `server/`, `mcp_server/`, and tests.
 - Vitest unit tests for cross-platform Python resolution (`scripts/run-python.test.mjs`).
@@ -21,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Open-source governance files: `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, GitHub issue templates, and pull request template.
 
 ### Changed
+- **Complete KO/EN i18n**: Localized Electron dialogs/errors (`stratum:set-locale`), AI chat prompts and RAG fallback output (`Accept-Language` / `lang`), Settings and AI Chat UI strings, and backend validation messages.
 - Synchronized `README.md` and `README.en.md` to document the **11 built-in core MCP tools** separately from dynamically registered plugin tools (`handoff_*`, `exam_analyze`, `office_convert`, etc.), and added CI badges and contributing links.
 
 ## [0.2.0-beta] - 2026-12

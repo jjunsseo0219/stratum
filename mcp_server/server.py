@@ -92,6 +92,8 @@ def _resolve_search_index_db() -> Path | None:
     candidates: list[Path] = []
     if env_db:
         candidates.append(Path(env_db).resolve())
+    vault_data_dir = stratum_bridge.get_vault_data_dir()
+    candidates.append(vault_data_dir / "cache" / "vault_index.sqlite")
     app_dir = stratum_bridge.get_app_data_dir()
     candidates.append(app_dir / "cache" / "vault_index.sqlite")
     candidates.append(app_dir / "vault_index.sqlite")

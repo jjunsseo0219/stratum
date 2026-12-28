@@ -40,8 +40,26 @@ class TestStratumBridge(unittest.TestCase):
 
         self._orig_env = {
             k: os.environ.get(k)
-            for k in ("STRATUM_VAULT", "STRATUM_APP_DATA_DIR", "STRATUM_INBOX_DIR", "STRATUM_HANDOFF_DIR")
+            for k in (
+                "STRATUM_VAULT",
+                "STRATUM_APP_DATA_DIR",
+                "STRATUM_INBOX_DIR",
+                "STRATUM_HANDOFF_DIR",
+                "STRATUM_PROPOSALS_DIR",
+                "STRATUM_INBOX_INDEX_FILE",
+                "STRATUM_AUTOMATION_CONFIG_FILE",
+                "STRATUM_AUTOMATION_LOG_FILE",
+                "STRATUM_SEARCH_INDEX_FILE",
+            )
         }
+        for k in (
+            "STRATUM_PROPOSALS_DIR",
+            "STRATUM_INBOX_INDEX_FILE",
+            "STRATUM_AUTOMATION_CONFIG_FILE",
+            "STRATUM_AUTOMATION_LOG_FILE",
+            "STRATUM_SEARCH_INDEX_FILE",
+        ):
+            os.environ.pop(k, None)
         os.environ["STRATUM_VAULT"] = str(self.vault)
         os.environ["STRATUM_APP_DATA_DIR"] = str(self.app_data)
         os.environ["STRATUM_INBOX_DIR"] = str(self.inbox)
@@ -117,8 +135,8 @@ class TestStratumBridge(unittest.TestCase):
         # 5. Cross-verify ProposalStore can load and accept the offline-created proposal
         orig_vault, orig_props, orig_rec = config.VAULT_ROOT, config.PROPOSALS_DIR, config.RECOVERY_DIR
         config.VAULT_ROOT = self.vault.resolve()
-        config.PROPOSALS_DIR = (self.app_data / "proposals").resolve()
-        config.RECOVERY_DIR = (self.app_data / "recovery").resolve()
+        config.PROPOSALS_DIR = stratum_bridge.get_proposals_dir()
+        config.RECOVERY_DIR = (stratum_bridge.get_vault_data_dir() / "recovery").resolve()
         try:
             store = ProposalStore(VaultService())
             loaded = store.get_proposal(prop_id)
@@ -332,11 +350,14 @@ class TestStratumBridge(unittest.TestCase):
             server.server_close()
 
     def test_automation_tools_offline(self) -> None:
-        (self.app_data / "automation-config.json").write_text(
+        cfg_fp = stratum_bridge.get_automation_config_file()
+        log_fp = stratum_bridge.get_automation_log_file()
+        cfg_fp.parent.mkdir(parents=True, exist_ok=True)
+        cfg_fp.write_text(
             json.dumps({"enabled": True, "poll_interval_sec": 7.0}),
             encoding="utf-8",
         )
-        (self.app_data / "automation-log.jsonl").write_text(
+        log_fp.write_text(
             json.dumps({"ts": "2026-12-24T09:00:00+09:00", "kind": "office_converted", "target": "a.csv", "detail": "ok"})
             + "\n",
             encoding="utf-8",

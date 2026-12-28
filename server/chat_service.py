@@ -1,4 +1,4 @@
-"""Chat session persistence (JSONL) and plugin-backed streaming service for Stratum."""
+"""Chat session persistence (JSONL) and pluggable multi-provider streaming service for Stratum."""
 
 from __future__ import annotations
 
@@ -20,11 +20,19 @@ from .chat_backend import (
     append_jsonl_event,
     read_jsonl_events,
 )
+from .chat_providers import VALID_CHAT_PROVIDERS, normalize_lang, validate_base_url
+from .chat_providers.anthropic_backend import AnthropicChatBackend
+from .chat_providers.ollama_backend import OllamaChatBackend
+from .chat_providers.openai_compat_backend import OpenAICompatChatBackend
+from .chat_providers.rag_fallback_backend import RagFallbackChatBackend
 from .plugin_loader import PluginLoader
 from .rag_bridge import RagBridge
 
 SESSION_ID_RE = re.compile(r"^[a-zA-Z0-9_-]{3,64}$")
 CHAT_PLUGIN_ID = "chat-gemini-cli"
+ALLOWED_CLI_COMMANDS = frozenset({"", "gemini", "agy", "claude", "codex"})
+ALLOWED_CLI_FLAGS = frozenset({"--sandbox", "-s", "--output-format", "stream-json", "text", "--verbose"})
+MODEL_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,63}$")
 
 
 def _now_iso() -> str:
@@ -42,19 +50,71 @@ def _load_gemini_cli_backend() -> Any:
 
 
 class ChatService:
-    """Coordinates chat-gemini-cli plugin, RAG citation retrieval, and JSONL session storage."""
+    """Coordinates pluggable chat providers (RAG, Ollama, OpenAI-compat, Anthropic, CLI) and JSONL sessions."""
 
     def __init__(self, rag_bridge: RagBridge, plugin_loader: PluginLoader) -> None:
         self.rag_bridge = rag_bridge
         self.plugin_loader = plugin_loader
         self.rag_adapter = RagContextAdapter(rag_bridge)
         self._backend: Any = None
+        self._active_backends: dict[str, Any] = {}
 
     def _get_backend(self, require_perm: str = "vault:read") -> Any:
         self.plugin_loader.require_permission(CHAT_PLUGIN_ID, require_perm)
         if self._backend is None:
             self._backend = _load_gemini_cli_backend()
         return self._backend
+
+    def _read_raw_config(self) -> dict[str, Any]:
+        defaults: dict[str, Any] = {
+            "provider": "cli",
+            "base_url": "",
+            "model": "",
+            "api_key": "",
+            "cli_command": "",
+            "extra_args": [],
+        }
+        cfg_file = config.CHAT_CONFIG_FILE
+        if not cfg_file.is_file():
+            return defaults
+        try:
+            data = json.loads(cfg_file.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                return defaults
+            prov = str(data.get("provider") or "cli").strip().lower()
+            if prov not in VALID_CHAT_PROVIDERS:
+                prov = "cli"
+            extra = data.get("extra_args")
+            return {
+                "provider": prov,
+                "base_url": str(data.get("base_url") or "").strip(),
+                "model": str(data.get("model") or "").strip(),
+                "api_key": str(data.get("api_key") or "").strip(),
+                "cli_command": str(data.get("cli_command") or "").strip(),
+                "extra_args": [str(a).strip() for a in extra if str(a).strip()] if isinstance(extra, list) else [],
+            }
+        except Exception:
+            return defaults
+
+    def _build_provider_backend(self, cfg: dict[str, Any]) -> Any:
+        provider = str(cfg.get("provider") or "cli")
+        if provider == "rag-fallback":
+            return RagFallbackChatBackend()
+        if provider == "ollama":
+            return OllamaChatBackend(base_url=cfg.get("base_url", ""), model=cfg.get("model", ""))
+        if provider == "openai-compatible":
+            return OpenAICompatChatBackend(
+                base_url=cfg.get("base_url", ""),
+                model=cfg.get("model", ""),
+                api_key=cfg.get("api_key", ""),
+            )
+        if provider == "anthropic":
+            return AnthropicChatBackend(
+                base_url=cfg.get("base_url", ""),
+                model=cfg.get("model", ""),
+                api_key=cfg.get("api_key", ""),
+            )
+        return self._get_backend("vault:read")
 
     def _session_file(self, session_id: str) -> Path:
         if not SESSION_ID_RE.match(session_id):
@@ -75,25 +135,78 @@ class ChatService:
             return False
 
     def health(self) -> dict[str, Any]:
+        cfg = self._read_raw_config()
+        provider = cfg["provider"]
+        has_api_key = bool(cfg.get("api_key"))
+
+        if provider != "cli":
+            backend = self._build_provider_backend(cfg)
+            info = dict(backend.health())
+            info["provider"] = provider
+            info["has_api_key"] = has_api_key
+            info["command"] = cfg["cli_command"]
+            info["extra_args"] = cfg["extra_args"]
+            info["plugin_enabled"] = True
+            return info
+
         if not self._is_plugin_enabled():
             return {
                 "backend_id": CHAT_PLUGIN_ID,
-                "display_name": "Gemini CLI",
+                "display_name": "AI CLI",
+                "provider": "cli",
                 "available": False,
                 "mode": "disabled",
+                "base_url": cfg["base_url"],
                 "detected_cli": None,
-                "command": "",
-                "extra_args": [],
-                "model": "",
+                "command": cfg["cli_command"],
+                "extra_args": cfg["extra_args"],
+                "model": cfg["model"],
+                "has_api_key": has_api_key,
+                "install_hint": "Enable chat-gemini-cli plugin in Settings → Plugins or switch to Ollama / API.",
                 "plugin_enabled": False,
             }
         info = dict(self._get_backend("vault:read").health())
+        info["provider"] = "cli"
+        info["base_url"] = cfg["base_url"]
+        info["has_api_key"] = has_api_key
         info["plugin_enabled"] = True
         return info
+
+    async def test_connection(self) -> dict[str, Any]:
+        cfg = self._read_raw_config()
+        provider = cfg["provider"]
+        if provider == "cli":
+            if not self._is_plugin_enabled():
+                return {
+                    "ok": False,
+                    "provider": "cli",
+                    "mode": "disabled",
+                    "detail": "chat-gemini-cli plugin is disabled.",
+                }
+            h = await asyncio.to_thread(self.health)
+            if h.get("mode") == "cli" and h.get("detected_cli"):
+                return {
+                    "ok": True,
+                    "provider": "cli",
+                    "mode": "cli",
+                    "detail": f"Detected CLI: {h['detected_cli']}",
+                }
+            return {
+                "ok": False,
+                "provider": "cli",
+                "mode": str(h.get("mode") or "rag-fallback"),
+                "detail": str(h.get("install_hint") or "No supported CLI detected."),
+            }
+
+        backend = self._build_provider_backend(cfg)
+        return await backend.test_connection()
 
     def get_config(self) -> dict[str, Any]:
         h = self.health()
         return {
+            "provider": h.get("provider", "cli"),
+            "base_url": h.get("base_url", ""),
+            "has_api_key": bool(h.get("has_api_key")),
             "cli_command": h.get("command", ""),
             "extra_args": h.get("extra_args", []),
             "model": h.get("model", ""),
@@ -104,41 +217,67 @@ class ChatService:
         cli_command: str = "",
         extra_args: list[str] | None = None,
         model: str = "",
+        *,
+        provider: str | None = None,
+        base_url: str | None = None,
+        api_key: str | None = None,
+        clear_api_key: bool = False,
     ) -> dict[str, Any]:
-        # Validate against strict fixed allowlist even if plugin is currently disabled.
-        allowed_cmds = {"", "gemini", "agy"}
-        allowed_flags = {"--sandbox", "-s", "--output-format", "stream-json", "text"}
-        model_re = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,63}$")
-        allow_custom = os.environ.get("STRATUM_ALLOW_CUSTOM_CLI", "").strip() == "1"
+        existing = self._read_raw_config()
+        next_provider = (provider if provider is not None else existing["provider"]).strip().lower()
+        if next_provider not in VALID_CHAT_PROVIDERS:
+            raise ValueError(
+                f"Invalid provider '{next_provider}'. Allowed: {', '.join(VALID_CHAT_PROVIDERS)}"
+            )
 
-        cmd = str(cli_command or "").strip()
+        allow_custom = os.environ.get("STRATUM_ALLOW_CUSTOM_CLI", "").strip() == "1"
+        cmd = str(cli_command if cli_command is not None else "").strip()
         args = [str(a).strip() for a in (extra_args or []) if str(a).strip()]
-        mod = str(model or "").strip()
+        mod = str(model if model is not None else "").strip()
 
         if "\x00" in cmd or "\r" in cmd or "\n" in cmd:
             raise ValueError("Invalid characters in cli_command")
-        if not allow_custom and cmd.lower() not in allowed_cmds:
-            raise ValueError("허용되지 않은 CLI 명령입니다. 'gemini' 또는 'agy'(경로 제외)만 허용됩니다.")
-        if mod and not model_re.match(mod):
-            raise ValueError("허용되지 않은 model 이름입니다 (선행 하이픈 및 특수문자 불가).")
+        if not allow_custom and cmd.lower() not in ALLOWED_CLI_COMMANDS:
+            raise ValueError(
+                "Disallowed CLI command. Only 'gemini', 'agy', 'claude', or 'codex' (without paths) are allowed."
+            )
+        if mod and not MODEL_NAME_RE.match(mod):
+            raise ValueError("Invalid model name (leading hyphens and special characters are not allowed).")
         for arg in args:
             if "\x00" in arg or "\r" in arg or "\n" in arg:
                 raise ValueError("Invalid characters in extra_args")
             if "{prompt}" in arg:
-                raise ValueError("{prompt} 플레이스홀더는 보안상 허용되지 않습니다.")
-            if not allow_custom and arg not in allowed_flags:
-                raise ValueError(f"허용되지 않은 CLI 플래그입니다: {arg}")
+                raise ValueError("The {prompt} placeholder is not allowed for security reasons.")
+            if not allow_custom and arg not in ALLOWED_CLI_FLAGS:
+                raise ValueError(f"Disallowed CLI flag: {arg}")
+
+        raw_base_url = base_url if base_url is not None else existing["base_url"]
+        next_base_url = validate_base_url(raw_base_url)
+
+        if clear_api_key:
+            next_api_key = ""
+        elif api_key is not None and str(api_key).strip():
+            next_api_key = str(api_key).strip()
+        else:
+            next_api_key = existing["api_key"]
 
         cfg_file = config.CHAT_CONFIG_FILE
         cfg_file.parent.mkdir(parents=True, exist_ok=True)
         payload = {
+            "provider": next_provider,
+            "base_url": next_base_url,
+            "model": mod,
+            "api_key": next_api_key,
             "cli_command": cmd,
             "extra_args": args,
-            "model": mod,
         }
         tmp = cfg_file.with_suffix(cfg_file.suffix + ".tmp_stratum")
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8", newline="\n")
         os.replace(tmp, cfg_file)
+        try:
+            os.chmod(cfg_file, 0o600)
+        except OSError:
+            pass
         return self.health()
 
     def list_sessions(self) -> list[dict[str, Any]]:
@@ -183,6 +322,9 @@ class ChatService:
         return {"ok": True, "id": session_id}
 
     def abort(self, session_id: str) -> dict[str, Any]:
+        active = self._active_backends.pop(session_id, None)
+        if active is not None:
+            active.abort(session_id)
         if self._backend is not None:
             self._backend.abort(session_id)
         return {"ok": True, "session_id": session_id}
@@ -216,17 +358,21 @@ class ChatService:
         session_id: str,
         prompt: str,
         scope_raw: dict[str, Any] | None = None,
+        *,
+        lang: str = "en",
     ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
         clean_prompt = (prompt or "").strip()
         if not clean_prompt:
-            yield ("error", {"error": "질문이 비어 있습니다."})
+            yield ("error", {"error": "Prompt is empty."})
             return
 
-        if not self._is_plugin_enabled():
-            yield ("error", {"error": "chat-gemini-cli 플러그인이 비활성화되어 있습니다. 설정에서 활성화하세요."})
+        cfg = self._read_raw_config()
+        provider = cfg["provider"]
+        if provider == "cli" and not self._is_plugin_enabled():
+            yield ("error", {"error": "chat-gemini-cli plugin is disabled. Enable it in Settings."})
             return
 
-        backend = self._get_backend("vault:read")
+        backend = self._build_provider_backend(cfg)
 
         sid = (session_id or "").strip()
         if not sid:
@@ -255,12 +401,14 @@ class ChatService:
                 pass
         health = await asyncio.to_thread(backend.health)
         mode = str(health.get("mode") or "rag-fallback")
+        norm_lang = normalize_lang(lang)
 
         yield (
             "meta",
             {
                 "session_id": sid,
                 "backend_id": backend.backend_id,
+                "provider": provider,
                 "mode": mode,
                 "citation_count": len(citations),
                 "user_message": user_msg.to_dict(),
@@ -272,6 +420,7 @@ class ChatService:
         parts: list[str] = []
         aborted = False
         error_msg = ""
+        self._active_backends[sid] = backend
         try:
             async for ev in backend.stream_chat(
                 session_id=sid,
@@ -279,6 +428,7 @@ class ChatService:
                 context_chunks=chunks,
                 scope=scope,
                 history_messages=history,
+                lang=norm_lang,
             ):
                 if ev.type == "token" and ev.delta:
                     parts.append(ev.delta)
@@ -286,13 +436,18 @@ class ChatService:
                 elif ev.type == "error" and ev.error:
                     error_msg = ev.error
                     yield ("error", {"error": ev.error})
+        except asyncio.CancelledError:
+            aborted = True
+            raise
         except Exception as exc:
             error_msg = str(exc)
             yield ("error", {"error": error_msg})
+        finally:
+            self._active_backends.pop(sid, None)
 
         full_text = "".join(parts).strip()
         if not full_text and error_msg:
-            full_text = f"⚠️ 오류: {error_msg}"
+            full_text = f"⚠️ Error: {error_msg}"
 
         assistant_msg = ChatMessage(
             id=f"msg_{uuid.uuid4().hex[:8]}",
@@ -300,7 +455,7 @@ class ChatService:
             content=full_text,
             created_at=_now_iso(),
             citations=citations,
-            metadata={"mode": mode, "aborted": aborted, "error": error_msg},
+            metadata={"mode": mode, "provider": provider, "aborted": aborted, "error": error_msg},
         )
         await asyncio.to_thread(append_jsonl_event, fp, assistant_msg.to_dict())
         yield (

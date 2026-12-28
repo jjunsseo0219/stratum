@@ -112,7 +112,7 @@ export function AiChatPanel() {
       const res = await api.chatSessionMessages(nextId);
       setMessages(res.messages || []);
     } catch (err) {
-      notify(`세션 로드 실패: ${String(err)}`, 'error');
+      notify(`${tx('세션 로드 실패', 'Failed to load session')}: ${String(err)}`, 'error');
     }
   };
 
@@ -243,11 +243,11 @@ export function AiChatPanel() {
       await loadHealthAndSessions();
     } catch (err) {
       if ((err as { name?: string })?.name !== 'AbortError') {
-        notify(`채팅 오류: ${String(err)}`, 'error');
+        notify(`${tx('채팅 오류', 'Chat error')}: ${String(err)}`, 'error');
         setMessages((prev) =>
           prev.map((m) =>
             m.id === tempAsstId && !m.content
-              ? { ...m, content: `⚠️ 오류: ${String(err)}` }
+              ? { ...m, content: `⚠️ ${tx('오류', 'Error')}: ${String(err)}` }
               : m
           )
         );
@@ -260,18 +260,28 @@ export function AiChatPanel() {
 
   const handleProposeToActiveNote = async (content: string) => {
     if (!activeNotePath) {
-      notify('열려 있는 마크다운 노트가 없습니다.', 'error');
+      notify(tx('열려 있는 마크다운 노트가 없습니다.', 'No active Markdown note is open.'), 'error');
       return;
     }
     const buf = buffers[activeNotePath];
     const baseText = buf?.draft ?? buf?.detail.content ?? '';
     const nextContent = `${baseText.trimEnd()}\n\n${content.trim()}\n`;
     try {
-      await api.createProposal(activeNotePath, nextContent, 'AI 채팅 답변 반영', 'chat-gemini-cli');
+      await api.createProposal(
+        activeNotePath,
+        nextContent,
+        tx('AI 채팅 답변 반영', 'Apply AI chat response'),
+        health?.backend_id || 'chat'
+      );
       await refreshProposalsCount();
-      notify(`Diff 제안 등록 완료: ${activeNotePath} (Ctrl+Shift+R로 검수)`);
+      notify(
+        tx(
+          `Diff 제안 등록 완료: ${activeNotePath} (Ctrl+Shift+R로 검수)`,
+          `Diff proposal created: ${activeNotePath} (review with Ctrl+Shift+R)`
+        )
+      );
     } catch (err) {
-      notify(`Diff 제안 실패: ${String(err)}`, 'error');
+      notify(`${tx('Diff 제안 실패', 'Failed to create proposal')}: ${String(err)}`, 'error');
     }
   };
 
@@ -315,7 +325,7 @@ export function AiChatPanel() {
           disabled={streaming}
           onChange={(e) => void selectSession(e.target.value)}
         >
-          <option value="">+ 새 대화</option>
+          <option value="">{tx('+ 새 대화', '+ New chat')}</option>
           {sessions.map((s) => (
             <option key={s.id} value={s.id}>
               {s.title} ({s.message_count})
@@ -324,7 +334,7 @@ export function AiChatPanel() {
         </select>
         <button
           className="icon-btn"
-          title="새 대화"
+          title={tx('새 대화', 'New chat')}
           disabled={streaming}
           onClick={() => void selectSession('')}
         >
@@ -333,7 +343,7 @@ export function AiChatPanel() {
         {sessionId && (
           <button
             className="icon-btn"
-            title="현재 세션 삭제"
+            title={tx('현재 세션 삭제', 'Delete current session')}
             disabled={streaming}
             onClick={() => void handleDeleteSession()}
           >
@@ -341,12 +351,20 @@ export function AiChatPanel() {
           </button>
         )}
         <button
-          className={`chip ${health?.mode === 'cli' ? 'ok' : 'warn'}`}
-          title={health?.install_hint || '클릭하여 CLI 설정 열기'}
+          className={`chip ${health?.mode && health.mode !== 'rag-fallback' && health.mode !== 'disabled' ? 'ok' : 'warn'}`}
+          title={health?.install_hint || tx('클릭하여 AI 설정 열기', 'Click to open AI settings')}
           onClick={() => setModal('settings')}
           style={{ flexShrink: 0, cursor: 'pointer' }}
         >
-          {health?.mode === 'cli' ? 'Gemini CLI' : '로컬 RAG'}
+          {health?.mode === 'ollama'
+            ? 'Ollama'
+            : health?.mode === 'openai-compatible'
+              ? 'OpenAI'
+              : health?.mode === 'anthropic'
+                ? 'Claude'
+                : health?.mode === 'cli'
+                  ? 'AI CLI'
+                  : tx('로컬 RAG', 'Local RAG')}
         </button>
       </div>
 
@@ -356,7 +374,7 @@ export function AiChatPanel() {
           className={`chip ${selectedFolders.length === 0 ? 'accent' : ''}`}
           onClick={() => setSelectedFolders([])}
         >
-          전체
+          {tx('전체', 'All')}
         </button>
         {(config?.categories?.length ? config.categories : SCOPE_FOLDERS_FALLBACK).map((f) => (
           <button
@@ -369,10 +387,10 @@ export function AiChatPanel() {
         ))}
         <button
           className={`chip ${includeOpenTabs ? 'ok' : ''}`}
-          title="현재 열려 있는 마크다운 탭을 우선 참고"
+          title={tx('현재 열려 있는 마크다운 탭을 우선 참고', 'Prioritize currently open Markdown tabs')}
           onClick={() => setIncludeOpenTabs((v) => !v)}
         >
-          열린 탭
+          {tx('열린 탭', 'Open tabs')}
         </button>
       </div>
 
@@ -396,12 +414,20 @@ export function AiChatPanel() {
         {messages.length === 0 && (
           <div className="insp-card" style={{ cursor: 'default', fontSize: 12, color: 'var(--text-faint)' }}>
             <div style={{ fontWeight: 600, color: 'var(--text-normal)', marginBottom: 4 }}>
-              Stratum RAG 채팅
+              {tx('Stratum RAG 채팅', 'Stratum RAG Chat')}
             </div>
-            <div>볼트 노트를 근거로 질문하거나 `@`로 특정 노트를 지정해 물어보세요.</div>
-            {health && health.mode !== 'cli' && (
+            <div>
+              {tx(
+                '볼트 노트를 근거로 질문하거나 `@`로 특정 노트를 지정해 물어보세요.',
+                'Ask questions grounded in your vault or use `@` to mention specific notes.'
+              )}
+            </div>
+            {health && (health.mode === 'rag-fallback' || health.mode === 'disabled') && (
               <div style={{ marginTop: 6, color: 'rgb(var(--color-orange-rgb))' }}>
-                현재 AI CLI 미연결 상태 (로컬 RAG 요약 폴백). 상단 `로컬 RAG` 칩을 눌러 설정할 수 있습니다.
+                {tx(
+                  '현재 외부 LLM 미연결 상태 (로컬 RAG 요약 폴백). 상단 `로컬 RAG` 칩을 눌러 Ollama / API / CLI를 연결할 수 있습니다.',
+                  'No external LLM connected (Local RAG summary fallback). Click the `Local RAG` chip above to connect Ollama, an API, or a CLI.'
+                )}
               </div>
             )}
           </div>

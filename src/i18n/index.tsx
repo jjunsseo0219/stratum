@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { setDesktopLocale } from '../api/desktop';
 
 export type Locale = 'ko' | 'en';
 
@@ -62,6 +63,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     if (typeof document !== 'undefined') {
       document.documentElement.lang = locale;
     }
+    void setDesktopLocale(locale);
   }, [locale]);
 
   const tx = useCallback((ko: string, en: string) => (locale === 'en' ? en : ko), [locale]);
