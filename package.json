@@ -23,6 +23,7 @@
     "start": "npm run build && electron .",
     "test": "vitest run",
     "test:server": "cross-env STRATUM_DISABLE_DOTENV=1 node scripts/run-python.mjs -m unittest discover -s server/tests -v",
+    "test:e2e": "npm run build && playwright test",
     "bundle:python": "node scripts/prepare-python-bundle.mjs",
     "dist": "npm run build && npx --yes electron-builder@26.0.12 --config electron-builder.yml",
     "dist:dir": "npm run build && npx --yes electron-builder@26.0.12 --dir --config electron-builder.yml"
@@ -51,6 +52,7 @@
     "three": "^0.174.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.51.1",
     "@types/d3-force": "^3.0.10",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.13.10",

@@ -6,6 +6,7 @@ import asyncio
 import difflib
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -20,6 +21,8 @@ from typing import Any, Callable
 import yaml
 
 from . import config
+
+logger = logging.getLogger("stratum.vault")
 
 FRONTMATTER_RE = re.compile(r"^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)")
 WIKILINK_RE = re.compile(r"(!?)\[\[([^\r\n]+?)\]\](?!\])")
@@ -1450,23 +1453,32 @@ class VaultService:
 
 
 class VaultWatcher:
-    """Lightweight asyncio polling watcher (zero extra dependencies) broadcasting SSE events."""
+    """Native OS file watcher (watchdog) with debouncing and automatic polling fallback."""
 
     def __init__(
         self,
         vault: VaultService,
         interval: float = 1.5,
         on_change: Callable[[], None] | None = None,
+        debounce_sec: float = 0.15,
     ) -> None:
         self.vault = vault
         self.interval = interval
         self._on_change = on_change
+        self._debounce_sec = max(0.05, float(debounce_sec))
+        self.mode: str = "polling"
         self._subscribers: list[asyncio.Queue[dict[str, Any]]] = []
         self._snapshot: dict[str, int] = {}
         self._internal_mtimes: dict[str, int] = {}
         self._lock = threading.Lock()
         self._hide_sub_cache: tuple[str, int, int, bool] = ("", -1, -1, False)
         self._task: asyncio.Task[None] | None = None
+        self._observer: Any | None = None
+        self._loop_ref: asyncio.AbstractEventLoop | None = None
+        self._pending_added: set[str] = set()
+        self._pending_modified: set[str] = set()
+        self._pending_removed: set[str] = set()
+        self._debounce_handle: asyncio.TimerHandle | None = None
 
     def mark_internal_mtime(self, rel_path: str, mtime_ns: int) -> None:
         norm = (rel_path or "").replace("\\", "/").lstrip("/")
@@ -1519,12 +1531,207 @@ class VaultWatcher:
             except asyncio.QueueFull:
                 pass
 
+    def _normalize_watch_rel(self, raw_path: str) -> str | None:
+        if not raw_path:
+            return None
+        vault_root = config.VAULT_ROOT
+        try:
+            root_resolved = vault_root.resolve()
+            cand_resolved = Path(raw_path).resolve()
+            rel_path = cand_resolved.relative_to(root_resolved)
+        except (OSError, ValueError):
+            return None
+        parts = rel_path.parts
+        if not parts:
+            return None
+        skip_dirs = config.get_skip_dirs()
+        hide_sub = self._get_hide_sub_cached(vault_root)
+        for seg in parts:
+            if not seg or seg.startswith("."):
+                return None
+        for dir_seg in parts[:-1]:
+            if dir_seg in skip_dirs or dir_seg == "past":
+                return None
+            if hide_sub and "_sub" in dir_seg.lower():
+                return None
+        filename = parts[-1]
+        dot = filename.rfind(".")
+        if dot < 0:
+            return None
+        ext = filename[dot:].lower()
+        if ext not in config.SUPPORTED_EXTENSIONS:
+            return None
+        rel = rel_path.as_posix()
+        if config.is_sensitive_path(rel):
+            return None
+        return rel
+
+    def _record_native_event(self, kind: str, raw_path: str) -> None:
+        rel = self._normalize_watch_rel(raw_path)
+        if not rel:
+            return
+        with self._lock:
+            if kind == "added":
+                self._pending_added.add(rel)
+            elif kind == "modified":
+                self._pending_modified.add(rel)
+            elif kind == "removed":
+                self._pending_removed.add(rel)
+            else:
+                return
+        loop = self._loop_ref
+        if loop is not None and not loop.is_closed():
+            try:
+                loop.call_soon_threadsafe(self._schedule_native_flush)
+            except RuntimeError:
+                pass
+
+    def _schedule_native_flush(self) -> None:
+        loop = self._loop_ref
+        if loop is None or loop.is_closed():
+            return
+        if self._debounce_handle is not None:
+            self._debounce_handle.cancel()
+        self._debounce_handle = loop.call_later(self._debounce_sec, self._flush_native_events)
+
+    def _emit_external_changes(self, added: list[str], removed: list[str], modified: list[str]) -> None:
+        if not added and not removed and not modified:
+            return
+        self.vault.invalidate_index()
+        if self._on_change is not None:
+            try:
+                self._on_change()
+            except Exception:
+                pass
+        self.broadcast(
+            "vault_changed",
+            {"added": added[:20], "removed": removed[:20], "modified": modified[:20], "ts": time.time()},
+        )
+
+    def _flush_native_events(self) -> None:
+        self._debounce_handle = None
+        with self._lock:
+            raw_added = self._pending_added
+            raw_modified = self._pending_modified
+            raw_removed = self._pending_removed
+            self._pending_added = set()
+            self._pending_modified = set()
+            self._pending_removed = set()
+
+        if not raw_added and not raw_modified and not raw_removed:
+            return
+
+        vault_root = config.VAULT_ROOT
+        added_set: set[str] = set()
+        modified_set: set[str] = set()
+        removed_set: set[str] = set()
+
+        all_paths = raw_added | raw_modified | raw_removed
+        for rel in all_paths:
+            full_path = vault_root / rel
+            exists = full_path.is_file()
+            if not exists:
+                if rel in raw_removed or rel in raw_modified:
+                    removed_set.add(rel)
+                continue
+            if rel in raw_added:
+                added_set.add(rel)
+            elif rel in raw_modified:
+                modified_set.add(rel)
+            elif rel in raw_removed:
+                # Re-created or atomically replaced before debounce fired.
+                modified_set.add(rel)
+
+        with self._lock:
+            if self._internal_mtimes:
+                ext_added: list[str] = []
+                for rel in sorted(added_set):
+                    try:
+                        mtime_ns = int((vault_root / rel).stat().st_mtime_ns)
+                    except OSError:
+                        continue
+                    if self._internal_mtimes.get(rel) == mtime_ns:
+                        self._internal_mtimes.pop(rel, None)
+                    else:
+                        ext_added.append(rel)
+                ext_modified: list[str] = []
+                for rel in sorted(modified_set):
+                    try:
+                        mtime_ns = int((vault_root / rel).stat().st_mtime_ns)
+                    except OSError:
+                        continue
+                    if self._internal_mtimes.get(rel) == mtime_ns:
+                        self._internal_mtimes.pop(rel, None)
+                    else:
+                        ext_modified.append(rel)
+                added = ext_added
+                modified = ext_modified
+            else:
+                added = sorted(added_set)
+                modified = sorted(modified_set)
+
+        removed = sorted(removed_set)
+        self._emit_external_changes(added, removed, modified)
+
+    def _start_native_observer(self) -> bool:
+        mode_pref = os.environ.get("STRATUM_WATCHER_MODE", "auto").strip().lower()
+        if mode_pref == "polling":
+            return False
+        vault_root = config.VAULT_ROOT
+        if not vault_root.is_dir():
+            return False
+        try:
+            from watchdog.events import FileSystemEventHandler
+            from watchdog.observers import Observer
+        except ImportError:
+            logger.info("watchdog is not installed; using polling VaultWatcher")
+            return False
+
+        watcher_ref = self
+
+        class _StratumEventHandler(FileSystemEventHandler):
+            def on_created(self, event: Any) -> None:
+                if not getattr(event, "is_directory", False):
+                    watcher_ref._record_native_event("added", os.fsdecode(event.src_path))
+
+            def on_modified(self, event: Any) -> None:
+                if not getattr(event, "is_directory", False):
+                    watcher_ref._record_native_event("modified", os.fsdecode(event.src_path))
+
+            def on_deleted(self, event: Any) -> None:
+                if not getattr(event, "is_directory", False):
+                    watcher_ref._record_native_event("removed", os.fsdecode(event.src_path))
+
+            def on_moved(self, event: Any) -> None:
+                if not getattr(event, "is_directory", False):
+                    watcher_ref._record_native_event("removed", os.fsdecode(event.src_path))
+                    watcher_ref._record_native_event("added", os.fsdecode(event.dest_path))
+
+        observer: Any | None = None
+        try:
+            observer = Observer()
+            observer.schedule(_StratumEventHandler(), str(vault_root), recursive=True)
+            observer.start()
+        except Exception as exc:
+            logger.warning("Failed to start native watchdog observer; falling back to polling: %s", exc)
+            if observer is not None:
+                try:
+                    observer.stop()
+                    observer.join(timeout=1.0)
+                except Exception:
+                    pass
+            return False
+
+        self._observer = observer
+        self.mode = "native"
+        return True
+
     def _scan_mtimes(self) -> dict[str, int]:
         vault_root = config.VAULT_ROOT
         if not vault_root.exists():
             return {}
         hide_sub = self._get_hide_sub_cached(vault_root)
-        skip_dirs = config.SKIP_DIRS
+        skip_dirs = config.get_skip_dirs()
         supported = config.SUPPORTED_EXTENSIONS
         snap: dict[str, int] = {}
 
@@ -1565,6 +1772,10 @@ class VaultWatcher:
         return snap
 
     async def start(self) -> None:
+        self._loop_ref = asyncio.get_running_loop()
+        if self._start_native_observer():
+            return
+        self.mode = "polling"
         self._task = asyncio.create_task(self._init_and_loop())
 
     async def _init_and_loop(self) -> None:
@@ -1575,12 +1786,29 @@ class VaultWatcher:
         await self._loop()
 
     async def stop(self) -> None:
+        if self._debounce_handle is not None:
+            self._debounce_handle.cancel()
+            self._debounce_handle = None
+        if self._observer is not None:
+            obs = self._observer
+            self._observer = None
+            try:
+                obs.stop()
+                await asyncio.to_thread(obs.join, 2.0)
+            except Exception:
+                pass
         if self._task:
             self._task.cancel()
             try:
                 await self._task
             except asyncio.CancelledError:
                 pass
+            self._task = None
+        with self._lock:
+            self._pending_added.clear()
+            self._pending_modified.clear()
+            self._pending_removed.clear()
+        self._loop_ref = None
 
     async def _loop(self) -> None:
         while True:
@@ -1610,18 +1838,6 @@ class VaultWatcher:
                             added = ext_added
                             modified = ext_modified
 
-                    if not added and not removed and not modified:
-                        continue
-
-                    self.vault.invalidate_index()
-                    if self._on_change is not None:
-                        try:
-                            self._on_change()
-                        except Exception:
-                            pass
-                    self.broadcast(
-                        "vault_changed",
-                        {"added": added[:20], "removed": removed[:20], "modified": modified[:20], "ts": time.time()},
-                    )
+                    self._emit_external_changes(added, removed, modified)
             except Exception:
                 pass

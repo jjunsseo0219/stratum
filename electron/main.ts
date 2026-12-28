@@ -218,6 +218,21 @@ protocol.registerSchemesAsPrivileged([
 const FALLBACK_DRAG_ICON_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAC9ElEQVR4nE1TS28bVRg93713MnX9jN04RW3SSFiiEEokQEVigaAglUdAYsGOHaz6o1qJXZdIICQoAolFQU2FBDQvEMQJDq1jx494Ys/cx4e+yaazu/rOOffOOecjAApA+OTG2qXeSfq+d6EeABCD8NTHBBag1mrQLJS+ufvTxoFwSYY3Xn3+vVGS3kmtXwQYRJSz1dkYHBgiyswijThS3Vop/uz7B9tfkdy82xluTlNXAbPTSlFkCJoI1jnRQxQZeGZYx/AhMECmEEeTpYXzq+Zxb/ZhZkMlhOBiow0hwKYO0AqtpSZAhL8PnsC6AG0MlCakLrjM+dJgYj8y1mf1wIEVEU0zj4v1Il5/aQVvv3YV11ev5AIP/mjj3i9buP97G08GCQQrHOt93bAiTyBKrcWt9Wv49OO38MzFpviKaZLkHtx840XcfHMNnf3/cPvud7hzbxtxPEfM7E3wnsABSikUsx5OHv0Ie7iIYnMZ52oLucD+zg4O/9pFv9OG659Aaw3m3FYyAshtAePbnVMszie4NNyF2vsTlfkG9jt9HB91US4VkJgyfhvMwDwFs5ZHQoVwFo/1jPVnDZ6rMqL4PDgqoNPtI7DDSusKqo0GSn6KtUqaJyJhyBuMvMAHaQ3ji4dDdI8naDUi1KpFVGsldBOLjV/3MBon6M+An490Hm3IRQJMCMxyyDzjWo1wuUAYTyx642PQvwMcjaYozhksVgu4UAK60wztYcBcJCUjNsysRURKtnk0A2fAUjVCvRiBNKFRLmB06rCxN8HByOJxqgFE8gvsvdcGhAEzE3HgR0PC9jCgPjfDSilFq6ZxOM7wzzhgaBVOhQgFwUpxZC/o3eutyzud8WYys2VFcNIcz4ALATGJTYAjLeXJt47FcoYpnjPJSvPCar4tL19dXh9MZrfTzC/IVMAyOKNLxLlveVqyaHGke/VK/PnDrYMv86UT7DuvvLDcG518YNnXz1YPZ1fmRclVWM4RqcH8QvnrH+5vtYX7P9+nj78IS+cNAAAAAElFTkSuQmCC';
 
+const BACKEND_LOG_MAX_BYTES = 5 * 1024 * 1024;
+const BACKEND_LOG_MAX_FILES = 3;
+const MAX_CRASH_RESTARTS = 3;
+const CRASH_RESET_HEALTHY_MS = 30_000;
+
+interface BackendLifecycleStatus {
+  state: 'ready' | 'restarting' | 'crashed';
+  attempt: number;
+  maxAttempts: number;
+  code?: number | null;
+  signal?: string | null;
+  logPath: string;
+  message?: string;
+}
+
 let mainWindow: BrowserWindow | null = null;
 let backendProc: ChildProcess | null = null;
 let backendBaseUrl = 'http://127.0.0.1:18765';
@@ -225,7 +240,18 @@ let backendToken = '';
 let agentToken = '';
 let cachedDragIcon: NativeImage | null = null;
 let isQuitting = false;
+let isSwitchingVault = false;
+let isManualRestarting = false;
+let crashRestartCount = 0;
+let crashResetTimer: NodeJS.Timeout | null = null;
+let crashRetryTimer: NodeJS.Timeout | null = null;
 let activatingWindow = false;
+let lastBackendStatus: BackendLifecycleStatus = {
+  state: 'ready',
+  attempt: 0,
+  maxAttempts: MAX_CRASH_RESTARTS,
+  logPath: '',
+};
 
 function getAppDataDir(): string {
   const envDir = process.env.STRATUM_APP_DATA_DIR?.trim();
@@ -582,6 +608,130 @@ function computeFileSha256(filePath: string): Promise<string> {
   });
 }
 
+function getBackendLogDir(): string {
+  return path.join(getAppDataDir(), 'logs');
+}
+
+function getBackendLogPath(): string {
+  return path.join(getBackendLogDir(), 'backend.log');
+}
+
+function rotateBackendLogIfNeeded(incomingBytes: number): void {
+  const logPath = getBackendLogPath();
+  if (!fs.existsSync(logPath)) return;
+  const st = fs.statSync(logPath);
+  if (st.size + incomingBytes <= BACKEND_LOG_MAX_BYTES) return;
+  for (let i = BACKEND_LOG_MAX_FILES - 1; i >= 1; i -= 1) {
+    const src = i === 1 ? logPath : `${logPath}.${i - 1}`;
+    const dst = `${logPath}.${i}`;
+    if (fs.existsSync(dst)) {
+      try {
+        fs.unlinkSync(dst);
+      } catch {
+        // ignore rotation unlink failure
+      }
+    }
+    if (fs.existsSync(src)) {
+      try {
+        fs.renameSync(src, dst);
+      } catch {
+        // ignore rotation rename failure
+      }
+    }
+  }
+}
+
+function appendBackendLog(stream: 'stdout' | 'stderr' | 'system', chunk: Buffer | string): void {
+  try {
+    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf-8');
+    if (!text) return;
+    const logDir = getBackendLogDir();
+    fs.mkdirSync(logDir, { recursive: true });
+    const ts = new Date().toISOString();
+    const lines = text.split(/\r?\n/);
+    const formatted =
+      lines
+        .filter((line, idx) => idx < lines.length - 1 || line.length > 0)
+        .map((line) => `[${ts}] [${stream}] ${line}\n`)
+        .join('') || `[${ts}] [${stream}] ${text}\n`;
+    rotateBackendLogIfNeeded(Buffer.byteLength(formatted, 'utf-8'));
+    fs.appendFileSync(getBackendLogPath(), formatted, 'utf-8');
+  } catch {
+    // Logging must never crash the main process.
+  }
+}
+
+function emitBackendStatus(status: BackendLifecycleStatus): void {
+  lastBackendStatus = status;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('stratum:backend-status', status);
+  }
+}
+
+function clearCrashTimers(): void {
+  if (crashResetTimer) {
+    clearTimeout(crashResetTimer);
+    crashResetTimer = null;
+  }
+  if (crashRetryTimer) {
+    clearTimeout(crashRetryTimer);
+    crashRetryTimer = null;
+  }
+}
+
+function scheduleBackendCrashRecovery(code: number | null, signal: NodeJS.Signals | null): void {
+  clearCrashTimers();
+  const logPath = getBackendLogPath();
+  if (crashRestartCount >= MAX_CRASH_RESTARTS) {
+    const msg = t(
+      '백엔드가 반복적으로 종료되었습니다. 진단 로그를 확인하거나 수동으로 재시작하세요.',
+      'The local backend exited repeatedly. Check diagnostic logs or restart manually.',
+    );
+    appendBackendLog('system', `Crash recovery exhausted after ${crashRestartCount} attempts (code=${code}, signal=${signal})`);
+    emitBackendStatus({
+      state: 'crashed',
+      attempt: crashRestartCount,
+      maxAttempts: MAX_CRASH_RESTARTS,
+      code,
+      signal,
+      logPath,
+      message: msg,
+    });
+    return;
+  }
+
+  crashRestartCount += 1;
+  const attempt = crashRestartCount;
+  const delayMs = 1000 * Math.pow(2, attempt - 1);
+  appendBackendLog('system', `Scheduling crash recovery attempt ${attempt}/${MAX_CRASH_RESTARTS} in ${delayMs}ms (code=${code}, signal=${signal})`);
+  emitBackendStatus({
+    state: 'restarting',
+    attempt,
+    maxAttempts: MAX_CRASH_RESTARTS,
+    code,
+    signal,
+    logPath,
+  });
+
+  crashRetryTimer = setTimeout(() => {
+    crashRetryTimer = null;
+    if (isQuitting || isSwitchingVault || isManualRestarting) return;
+    void startBackend()
+      .then(() => {
+        emitBackendStatus({
+          state: 'ready',
+          attempt,
+          maxAttempts: MAX_CRASH_RESTARTS,
+          logPath,
+        });
+      })
+      .catch((err) => {
+        appendBackendLog('system', `Crash recovery attempt ${attempt} failed: ${String(err)}`);
+        scheduleBackendCrashRecovery(-1, null);
+      });
+  }, delayMs);
+}
+
 let backendReadyPromise: Promise<void> | null = null;
 
 async function waitForBackend(url: string, timeoutMs = 20000): Promise<boolean> {
@@ -638,12 +788,20 @@ async function spawnBackend(): Promise<{ ready: Promise<void> }> {
   });
   backendProc = proc;
 
-  proc.stdout?.on('data', (d) => process.stdout.write(`[backend] ${d}`));
-  proc.stderr?.on('data', (d) => process.stderr.write(`[backend] ${d}`));
-  proc.on('exit', (code) => {
+  proc.stdout?.on('data', (d) => {
+    process.stdout.write(`[backend] ${d}`);
+    appendBackendLog('stdout', d);
+  });
+  proc.stderr?.on('data', (d) => {
+    process.stderr.write(`[backend] ${d}`);
+    appendBackendLog('stderr', d);
+  });
+  proc.on('exit', (code, signal) => {
+    appendBackendLog('system', `Backend exited (pid=${proc.pid ?? 'unknown'}, code=${code}, signal=${signal})`);
     if (backendProc === proc) backendProc = null;
-    if (!isQuitting && code !== 0) {
-      console.error(`Backend exited unexpectedly with code ${code}`);
+    if (!isQuitting && !isSwitchingVault && !isManualRestarting && (code !== 0 || Boolean(signal))) {
+      console.error(`Backend exited unexpectedly with code ${code} signal ${signal}`);
+      scheduleBackendCrashRecovery(code, signal);
     }
   });
 
@@ -655,6 +813,20 @@ async function spawnBackend(): Promise<{ ready: Promise<void> }> {
     }
     if (proc.pid) {
       writeRuntimeFile(proc.pid);
+    }
+    appendBackendLog('system', `Backend ready at ${url} (pid=${proc.pid ?? 'unknown'})`);
+    if (crashResetTimer) clearTimeout(crashResetTimer);
+    crashResetTimer = setTimeout(() => {
+      crashRestartCount = 0;
+      crashResetTimer = null;
+    }, CRASH_RESET_HEALTHY_MS);
+    if (lastBackendStatus.state !== 'ready') {
+      emitBackendStatus({
+        state: 'ready',
+        attempt: crashRestartCount,
+        maxAttempts: MAX_CRASH_RESTARTS,
+        logPath: getBackendLogPath(),
+      });
     }
   })();
   return { ready };
@@ -716,6 +888,7 @@ function installCspHeaders(): void {
 }
 
 function stopBackend(): void {
+  clearCrashTimers();
   removeRuntimeFile();
   if (!backendProc || backendProc.killed) return;
   const pid = backendProc.pid;
@@ -820,6 +993,7 @@ async function switchVaultTo(
   nextRootRaw: string,
 ): Promise<{ ok: boolean; vaultRoot?: string; error?: string }> {
   const nextRoot = path.resolve(nextRootRaw);
+  isSwitchingVault = true;
   try {
     fs.mkdirSync(nextRoot, { recursive: true });
     if (!fs.statSync(nextRoot).isDirectory()) {
@@ -828,6 +1002,7 @@ async function switchVaultTo(
     const prevRoot = vaultRoot;
     vaultRoot = nextRoot;
     recordRecentVault(nextRoot);
+    crashRestartCount = 0;
     stopBackend();
     try {
       await startBackend();
@@ -845,6 +1020,8 @@ async function switchVaultTo(
     return { ok: true, vaultRoot: nextRoot };
   } catch (err) {
     return { ok: false, error: t(`볼트 폴더 변경 실패: ${String(err)}`, `Failed to change vault folder: ${String(err)}`) };
+  } finally {
+    isSwitchingVault = false;
   }
 }
 
@@ -912,6 +1089,50 @@ ipcMain.handle('stratum:switch-vault', async (ev, targetPath: string) => {
     return { ok: true, vaultRoot: resolved };
   }
   return switchVaultTo(resolved);
+});
+
+ipcMain.handle('stratum:get-backend-status', (ev) => {
+  if (!isTrustedIpcSender(ev)) return null;
+  return { ...lastBackendStatus, logPath: getBackendLogPath() };
+});
+
+ipcMain.handle('stratum:restart-backend', async (ev) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: t('허용되지 않은 호출 출처입니다.', 'Untrusted IPC sender.') };
+  const logPath = getBackendLogPath();
+  isManualRestarting = true;
+  crashRestartCount = 0;
+  try {
+    stopBackend();
+    emitBackendStatus({ state: 'restarting', attempt: 0, maxAttempts: MAX_CRASH_RESTARTS, logPath });
+    await startBackend();
+    emitBackendStatus({ state: 'ready', attempt: 0, maxAttempts: MAX_CRASH_RESTARTS, logPath });
+    return { ok: true };
+  } catch (err) {
+    const msg = String(err);
+    appendBackendLog('system', `Manual backend restart failed: ${msg}`);
+    emitBackendStatus({ state: 'crashed', attempt: 0, maxAttempts: MAX_CRASH_RESTARTS, logPath, message: msg });
+    return { ok: false, error: msg };
+  } finally {
+    isManualRestarting = false;
+  }
+});
+
+ipcMain.handle('stratum:open-backend-logs', async (ev) => {
+  if (!isTrustedIpcSender(ev)) return { ok: false, error: t('허용되지 않은 호출 출처입니다.', 'Untrusted IPC sender.') };
+  try {
+    const logDir = getBackendLogDir();
+    const logPath = getBackendLogPath();
+    fs.mkdirSync(logDir, { recursive: true });
+    if (fs.existsSync(logPath)) {
+      shell.showItemInFolder(logPath);
+    } else {
+      const errMsg = await shell.openPath(logDir);
+      if (errMsg) return { ok: false, error: errMsg };
+    }
+    return { ok: true, logPath };
+  } catch (err) {
+    return { ok: false, error: String(err) };
+  }
 });
 
 ipcMain.handle('stratum:set-locale', (ev, nextLocale: string) => {

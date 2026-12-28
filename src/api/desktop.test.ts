@@ -1,12 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getBackendConfig,
+  getBackendStatus,
   getPlatform,
   isDesktopApp,
   listRecentVaults,
+  onBackendStatus,
+  openBackendLogs,
   openExternal,
   openWithDefaultApp,
   pickInboxFile,
+  restartBackend,
   setDesktopLocale,
   showInFolder,
   startFileDrag,
@@ -30,6 +34,11 @@ describe('desktop bridge boundary', () => {
     expect((await pickInboxFile({ pluginId: 'custom-importer', subdir: 'notes', extensions: ['txt'] })).ok).toBe(false);
     expect(await listRecentVaults()).toEqual({ ok: false, current: '', vaults: [] });
     expect((await switchVault('/tmp/vault-b')).ok).toBe(false);
+    expect(await getBackendStatus()).toBeNull();
+    expect((await restartBackend()).ok).toBe(false);
+    expect((await openBackendLogs()).ok).toBe(false);
+    const unsub = onBackendStatus(() => {});
+    unsub();
     await setDesktopLocale('en');
     await openExternal('https://example.com');
     expect(openSpy).toHaveBeenCalledWith('https://example.com', '_blank', 'noopener');
@@ -50,6 +59,15 @@ describe('desktop bridge boundary', () => {
       }),
       switchVault: vi.fn().mockResolvedValue({ ok: true, vaultRoot: 'C:/vault-b' }),
       setLocale: vi.fn().mockResolvedValue({ ok: true, locale: 'en' }),
+      getBackendStatus: vi.fn().mockResolvedValue({
+        state: 'ready',
+        attempt: 0,
+        maxAttempts: 3,
+        logPath: 'C:/logs/backend.log',
+      }),
+      restartBackend: vi.fn().mockResolvedValue({ ok: true }),
+      openBackendLogs: vi.fn().mockResolvedValue({ ok: true, logPath: 'C:/logs/backend.log' }),
+      onBackendStatus: vi.fn().mockReturnValue(vi.fn()),
       platform: 'win32',
     };
     window.stratum = mockBridge;
@@ -79,6 +97,21 @@ describe('desktop bridge boundary', () => {
     });
     expect((await listRecentVaults()).current).toBe('C:/vault-a');
     expect(await switchVault('C:/vault-b')).toEqual({ ok: true, vaultRoot: 'C:/vault-b' });
+    expect(await getBackendStatus()).toEqual({
+      state: 'ready',
+      attempt: 0,
+      maxAttempts: 3,
+      logPath: 'C:/logs/backend.log',
+    });
+    expect(await restartBackend()).toEqual({ ok: true });
+    expect(await openBackendLogs()).toEqual({ ok: true, logPath: 'C:/logs/backend.log' });
+    const statusCb = vi.fn();
+    const unsubMock = vi.fn();
+    mockBridge.onBackendStatus.mockReturnValue(unsubMock);
+    const unsub = onBackendStatus(statusCb);
+    expect(mockBridge.onBackendStatus).toHaveBeenCalledWith(statusCb);
+    unsub();
+    expect(unsubMock).toHaveBeenCalledTimes(1);
     await setDesktopLocale('en');
     expect(mockBridge.setLocale).toHaveBeenCalledWith('en');
     await openExternal('https://example.com');

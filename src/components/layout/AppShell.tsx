@@ -5,6 +5,7 @@ import { useWorkspace } from '../../state/workspaceStore';
 import { FileExplorer } from '../sidebar/FileExplorer';
 import { RightInspector } from '../sidebar/RightInspector';
 import { SearchPanel } from '../sidebar/SearchPanel';
+import { BackendStatusBanner } from './BackendStatusBanner';
 import { PagePreviewPopover } from './PagePreviewPopover';
 import { PromptDialog } from './PromptDialog';
 import { Ribbon } from './Ribbon';
@@ -94,6 +95,7 @@ export function AppShell() {
 
   return (
     <div className="app-shell">
+      <BackendStatusBanner />
       <div className="app-body">
         <Ribbon />
 

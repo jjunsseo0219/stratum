@@ -1867,3 +1867,66 @@ select {
   color: var(--text-normal);
   line-height: 1.45;
 }
+
+/* Backend crash recovery status banner */
+.backend-status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  color: var(--text-normal);
+  z-index: 40;
+}
+.backend-status-banner.restarting {
+  background: color-mix(in srgb, var(--color-accent) 16%, var(--bg-surface));
+  border-bottom-color: color-mix(in srgb, var(--color-accent) 45%, var(--border-subtle));
+}
+.backend-status-banner.crashed {
+  background: color-mix(in srgb, #e5534b 18%, var(--bg-surface));
+  border-bottom-color: color-mix(in srgb, #e5534b 50%, var(--border-subtle));
+}
+.backend-status-banner.recovered {
+  background: color-mix(in srgb, rgb(var(--color-green-rgb)) 16%, var(--bg-surface));
+  border-bottom-color: color-mix(in srgb, rgb(var(--color-green-rgb)) 45%, var(--border-subtle));
+}
+.backend-status-banner-text {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.backend-status-banner-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.backend-status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 500;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-primary);
+  color: var(--text-normal);
+  cursor: pointer;
+}
+.backend-status-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+.backend-status-btn.primary {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: #fff;
+}
+.backend-status-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

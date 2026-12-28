@@ -26,6 +26,45 @@ contextBridge.exposeInMainWorld('stratum', {
     ipcRenderer.invoke('stratum:switch-vault', targetPath),
   setLocale: (locale: 'ko' | 'en'): Promise<{ ok: boolean; locale?: 'ko' | 'en' }> =>
     ipcRenderer.invoke('stratum:set-locale', locale),
+  getBackendStatus: (): Promise<{
+    state: 'ready' | 'restarting' | 'crashed';
+    attempt: number;
+    maxAttempts: number;
+    code?: number | null;
+    signal?: string | null;
+    logPath: string;
+    message?: string;
+  } | null> => ipcRenderer.invoke('stratum:get-backend-status'),
+  restartBackend: (): Promise<{ ok: boolean; error?: string }> =>
+    ipcRenderer.invoke('stratum:restart-backend'),
+  openBackendLogs: (): Promise<{ ok: boolean; logPath?: string; error?: string }> =>
+    ipcRenderer.invoke('stratum:open-backend-logs'),
+  onBackendStatus: (
+    cb: (status: {
+      state: 'ready' | 'restarting' | 'crashed';
+      attempt: number;
+      maxAttempts: number;
+      code?: number | null;
+      signal?: string | null;
+      logPath: string;
+      message?: string;
+    }) => void
+  ): (() => void) => {
+    const listener = (
+      _ev: Electron.IpcRendererEvent,
+      status: {
+        state: 'ready' | 'restarting' | 'crashed';
+        attempt: number;
+        maxAttempts: number;
+        code?: number | null;
+        signal?: string | null;
+        logPath: string;
+        message?: string;
+      }
+    ) => cb(status);
+    ipcRenderer.on('stratum:backend-status', listener);
+    return () => ipcRenderer.removeListener('stratum:backend-status', listener);
+  },
   openVaultFolder: (): Promise<{ ok: boolean; error?: string }> =>
     ipcRenderer.invoke('stratum:open-vault-folder'),
   trashFile: (relPath: string): Promise<{ ok: boolean; error?: string }> =>

@@ -11,6 +11,8 @@ out/
 release/
 bundled-python/
 coverage/
+test-results/
+playwright-report/
 *.tsbuildinfo
 
 # Python cache & tests

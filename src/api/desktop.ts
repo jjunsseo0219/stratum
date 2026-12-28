@@ -1,4 +1,9 @@
-import type { DesktopActionResult, PickInboxFileOptions, RecentVaultEntry } from '../types/vault';
+import type {
+  BackendLifecycleStatus,
+  DesktopActionResult,
+  PickInboxFileOptions,
+  RecentVaultEntry,
+} from '../types/vault';
 
 function desktopMsg(ko: string, en: string): string {
   try {
@@ -145,6 +150,40 @@ export async function trashFile(relPath: string): Promise<DesktopActionResult> {
     };
   }
   return window.stratum.trashFile(relPath);
+}
+
+export async function getBackendStatus(): Promise<BackendLifecycleStatus | null> {
+  if (!isDesktopApp() || !window.stratum?.getBackendStatus) return null;
+  try {
+    return await window.stratum.getBackendStatus();
+  } catch {
+    return null;
+  }
+}
+
+export async function restartBackend(): Promise<DesktopActionResult> {
+  if (!isDesktopApp() || !window.stratum?.restartBackend) {
+    return {
+      ok: false,
+      error: desktopMsg('데스크톱 앱에서만 백엔드 재시작을 지원합니다.', 'Backend restart is only supported in the desktop app.'),
+    };
+  }
+  return window.stratum.restartBackend();
+}
+
+export async function openBackendLogs(): Promise<DesktopActionResult & { logPath?: string }> {
+  if (!isDesktopApp() || !window.stratum?.openBackendLogs) {
+    return {
+      ok: false,
+      error: desktopMsg('데스크톱 앱에서만 진단 로그 열기를 지원합니다.', 'Opening diagnostic logs is only supported in the desktop app.'),
+    };
+  }
+  return window.stratum.openBackendLogs();
+}
+
+export function onBackendStatus(cb: (status: BackendLifecycleStatus) => void): () => void {
+  if (!isDesktopApp() || !window.stratum?.onBackendStatus) return () => {};
+  return window.stratum.onBackendStatus(cb);
 }
 
 export function getPlatform(): string {

@@ -5,6 +5,7 @@ sse-starlette>=2.1.0,<4.0.0
 PyYAML>=6.0.1,<7.0.0
 python-multipart>=0.0.9,<1.0.0
 numpy>=1.26.0,<3.0.0  # BSD-3-Clause; built-in Zero-Model Section LSA semantic search
+watchdog>=4.0.0,<7.0.0  # Optional native OS file watching (auto-falls back to polling)
 
 # Testing
 httpx>=0.27.0,<1.0.0

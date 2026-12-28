@@ -105,6 +105,17 @@ export async function initApiClient(): Promise<void> {
   return initPromise;
 }
 
+export async function reinitApiClient(): Promise<void> {
+  if (ticketRefreshTimer !== null && typeof window !== 'undefined') {
+    window.clearInterval(ticketRefreshTimer);
+    ticketRefreshTimer = null;
+  }
+  initialized = false;
+  initPromise = null;
+  rawTicket = '';
+  await initApiClient();
+}
+
 export function getApiBaseUrl(): string {
   return baseUrl;
 }

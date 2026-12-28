@@ -778,6 +778,16 @@ export interface DesktopActionResult {
   error?: string;
 }
 
+export interface BackendLifecycleStatus {
+  state: 'ready' | 'restarting' | 'crashed';
+  attempt: number;
+  maxAttempts: number;
+  code?: number | null;
+  signal?: string | null;
+  logPath: string;
+  message?: string;
+}
+
 declare global {
   interface Window {
     stratum?: {
@@ -793,6 +803,10 @@ declare global {
       listRecentVaults?: () => Promise<{ ok: boolean; current: string; vaults: RecentVaultEntry[] }>;
       switchVault?: (targetPath: string) => Promise<{ ok: boolean; vaultRoot?: string; error?: string }>;
       setLocale?: (locale: 'ko' | 'en') => Promise<{ ok: boolean; locale?: 'ko' | 'en' }>;
+      getBackendStatus?: () => Promise<BackendLifecycleStatus | null>;
+      restartBackend?: () => Promise<DesktopActionResult>;
+      openBackendLogs?: () => Promise<DesktopActionResult & { logPath?: string }>;
+      onBackendStatus?: (cb: (status: BackendLifecycleStatus) => void) => () => void;
       openVaultFolder?: () => Promise<DesktopActionResult>;
       trashFile?: (relPath: string) => Promise<DesktopActionResult>;
       platform: string;
