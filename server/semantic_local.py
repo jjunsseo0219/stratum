@@ -17,7 +17,7 @@ import math
 import re
 import sqlite3
 import zlib
-from collections import Counter, defaultdict, deque
+from collections import defaultdict, deque
 from typing import Any
 
 # Ordered longest-first so compound particles/endings strip cleanly in one pass.

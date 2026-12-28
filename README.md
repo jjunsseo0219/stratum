@@ -1,6 +1,7 @@
 # Stratum
 
 ![Version](https://img.shields.io/badge/version-v0.2.0--beta-e09145)
+[![CI](https://github.com/jjunsseo0219/stratum/actions/workflows/ci.yml/badge.svg)](https://github.com/jjunsseo0219/stratum/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/platform-Windows%20verified%20%7C%20macOS%2FLinux%20untested-78716c)
 ![License](https://img.shields.io/badge/license-MIT-4ca87b)
 
@@ -162,7 +163,9 @@ stratum/
 
 ## MCP 서버 연결 (Claude Code / Cursor / Antigravity)
 
-Stratum은 외부 DB 없이 바로 동작하는 **독립형 stdio MCP 서버**([mcp_server/server.py](mcp_server/server.py))를 기본 내장하고 있습니다. **16개 핵심 도구**(`search_wiki`, `read_wiki_note`, `open_note`, `propose_edit`, `list_pending_reviews`, `inbox_submit`, `automation_status`, `automation_run_now`, `handoff_*`, `exam_analyze`, `office_convert`, `vault_lint`, `vault_chronicle`, `generate_chronicle_report`)를 제공하며, Stratum 앱이 꺼져 있어도 순수 파일 모드로 정상 동작합니다.
+Stratum은 외부 DB 없이 바로 동작하는 **독립형 stdio MCP 서버**([mcp_server/server.py](mcp_server/server.py))를 기본 내장하고 있습니다. **11개 내장 코어 도구**(`search_wiki`, `read_wiki_note`, `open_note`, `propose_edit`, `list_pending_reviews`, `inbox_submit`, `automation_status`, `automation_run_now`, `vault_lint`, `vault_chronicle`, `generate_chronicle_report`)를 제공하며, Stratum 앱이 꺼져 있어도 순수 파일 모드로 정상 동작합니다.
+
+`handoff_*`, `exam_analyze`, `office_convert` 등 플러그인 전용 도구는 해당 외부 플러그인을 설치하고 활성화하면 자동으로 동적 등록됩니다.
 
 MCP 클라이언트 설정에 아래 JSON을 추가하세요:
 
@@ -196,6 +199,17 @@ npm run build
 ```
 
 `mcp_server/stratum_bridge.py`는 저장소에 기본 내장되어 있으며, `npm run test:server` 실행 시 로컬 `.env` 오염을 막기 위해 `STRATUM_DISABLE_DOTENV=1`이 자동으로 적용됩니다.
+
+---
+
+## 기여하기
+
+버그 제보, 개선 제안, 문서 수정, PR 모두 환영합니다.
+
+- 개발 환경 설정 및 PR 규칙: [CONTRIBUTING.md](CONTRIBUTING.md)
+- 행동 강령: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- 변경 이력: [CHANGELOG.md](CHANGELOG.md)
+- 보안 취약점 제보: [SECURITY.md](SECURITY.md)
 
 ---
 

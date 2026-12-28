@@ -29,7 +29,6 @@ from .semantic_local import (
     normalize_alias_key,
     normalize_ko_token,
     split_markdown_sections,
-    tokenize_for_index,
 )
 from .vault_service import VaultService, extract_summary, normalize_tags, parse_frontmatter
 

@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -271,7 +272,7 @@ class TestZeroModelSemanticSearch(unittest.TestCase):
     def test_schema_v1_to_v2_auto_migration_preserves_note_vectors(self) -> None:
         db_path = config.SEARCH_INDEX_FILE
         db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(str(db_path)) as conn:
+        with closing(sqlite3.connect(str(db_path))) as conn:
             conn.execute(
                 "CREATE TABLE notes (rel_path TEXT PRIMARY KEY, mtime_ns INTEGER, size INTEGER, title TEXT, "
                 "category TEXT, tags_json TEXT, summary TEXT, body TEXT, is_past INTEGER, date TEXT)"
@@ -299,7 +300,7 @@ class TestZeroModelSemanticSearch(unittest.TestCase):
         res = idx.search("마이그레이션", mode="hybrid")
         self.assertEqual(res["results"][0]["path"], "기술/Keep.md")
 
-        with sqlite3.connect(str(db_path)) as conn:
+        with closing(sqlite3.connect(str(db_path))) as conn:
             ver = int(conn.execute("PRAGMA user_version").fetchone()[0])
             self.assertEqual(ver, SCHEMA_VERSION)
             vec_cnt = int(conn.execute("SELECT COUNT(*) FROM note_vectors WHERE rel_path='기술/Keep.md'").fetchone()[0])

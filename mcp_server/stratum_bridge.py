@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import urllib.error
 import urllib.parse
 import urllib.request

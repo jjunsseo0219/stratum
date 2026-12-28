@@ -12,7 +12,7 @@ import {
   session,
   shell,
 } from 'electron';
-import { ChildProcess, spawn } from 'node:child_process';
+import { ChildProcess, spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -68,15 +68,58 @@ function loadDotEnv(envPath: string): void {
 loadDotEnv(path.join(PROJECT_ROOT, '.env'));
 
 const IS_DEV = process.env.STRATUM_DEV === '1';
-const PYTHON_EXE =
-  process.env.STRATUM_PYTHON ||
-  (fs.existsSync(path.join(PROJECT_ROOT, '.venv', 'Scripts', 'python.exe'))
-    ? path.join(PROJECT_ROOT, '.venv', 'Scripts', 'python.exe')
-    : fs.existsSync(path.join(PROJECT_ROOT, '.venv', 'bin', 'python'))
-      ? path.join(PROJECT_ROOT, '.venv', 'bin', 'python')
-      : process.platform === 'win32'
-        ? 'python'
-        : 'python3');
+interface PythonCommand {
+  command: string;
+  prefixArgs: string[];
+}
+
+function probePython(command: string, prefixArgs: string[]): boolean {
+  try {
+    const res = spawnSync(
+      command,
+      [...prefixArgs, '-c', 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'],
+      { stdio: 'ignore', windowsHide: true, timeout: 5000 },
+    );
+    return !res.error && res.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+function resolvePythonCommand(): PythonCommand {
+  const envPy = process.env.STRATUM_PYTHON?.trim();
+  if (envPy) {
+    return { command: envPy, prefixArgs: [] };
+  }
+  const winVenv = path.join(PROJECT_ROOT, '.venv', 'Scripts', 'python.exe');
+  if (fs.existsSync(winVenv)) {
+    return { command: winVenv, prefixArgs: [] };
+  }
+  const posixVenv = path.join(PROJECT_ROOT, '.venv', 'bin', 'python');
+  if (fs.existsSync(posixVenv)) {
+    return { command: posixVenv, prefixArgs: [] };
+  }
+  const candidates: PythonCommand[] =
+    process.platform === 'win32'
+      ? [
+          { command: 'py', prefixArgs: ['-3'] },
+          { command: 'python', prefixArgs: [] },
+          { command: 'python3', prefixArgs: [] },
+        ]
+      : [
+          { command: 'python3', prefixArgs: [] },
+          { command: 'python', prefixArgs: [] },
+        ];
+  for (const candidate of candidates) {
+    if (probePython(candidate.command, candidate.prefixArgs)) {
+      return candidate;
+    }
+  }
+  return {
+    command: process.platform === 'win32' ? 'python' : 'python3',
+    prefixArgs: [],
+  };
+}
 let vaultRoot = resolveInitialVaultRoot();
 const INBOX_ROOT = path.resolve(process.env.STRATUM_INBOX_DIR || path.join(getAppDataDir(), 'inbox'));
 const DIST_ROOT = path.join(PROJECT_ROOT, 'dist');
@@ -148,6 +191,7 @@ let backendToken = '';
 let agentToken = '';
 let cachedDragIcon: NativeImage | null = null;
 let isQuitting = false;
+let activatingWindow = false;
 
 function getAppDataDir(): string {
   const envDir = process.env.STRATUM_APP_DATA_DIR?.trim();
@@ -337,11 +381,19 @@ function isAllowedAppNavigation(url: string): boolean {
   return url.startsWith('app://stratum/');
 }
 
+function getWindowIconPath(): string | undefined {
+  const candidates =
+    process.platform === 'win32'
+      ? [path.join(PROJECT_ROOT, 'assets', 'icon.ico'), path.join(PROJECT_ROOT, 'assets', 'icon.png')]
+      : [path.join(PROJECT_ROOT, 'assets', 'icon.png'), path.join(PROJECT_ROOT, 'assets', 'icon.ico')];
+  return candidates.find((p) => fs.existsSync(p));
+}
+
 function getDragIcon(): NativeImage {
   if (cachedDragIcon && !cachedDragIcon.isEmpty()) return cachedDragIcon;
-  const iconPath = path.join(PROJECT_ROOT, 'assets', 'icon.ico');
+  const iconPath = getWindowIconPath();
   try {
-    if (fs.existsSync(iconPath)) {
+    if (iconPath) {
       const img = nativeImage.createFromPath(iconPath);
       if (!img.isEmpty()) {
         cachedDragIcon = img.resize({ width: 32, height: 32 });
@@ -451,8 +503,18 @@ async function spawnBackend(): Promise<{ ready: Promise<void> }> {
   backendToken = crypto.randomBytes(24).toString('hex');
   agentToken = crypto.randomBytes(24).toString('hex');
 
-  const args = ['-m', 'uvicorn', 'server.main:app', '--host', '127.0.0.1', '--port', String(port)];
-  const proc = spawn(PYTHON_EXE, args, {
+  const pythonCmd = resolvePythonCommand();
+  const args = [
+    ...pythonCmd.prefixArgs,
+    '-m',
+    'uvicorn',
+    'server.main:app',
+    '--host',
+    '127.0.0.1',
+    '--port',
+    String(port),
+  ];
+  const proc = spawn(pythonCmd.command, args, {
     cwd: PROJECT_ROOT,
     env: {
       ...process.env,
@@ -466,6 +528,7 @@ async function spawnBackend(): Promise<{ ready: Promise<void> }> {
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     windowsHide: true,
+    detached: process.platform !== 'win32',
   });
   backendProc = proc;
 
@@ -560,9 +623,13 @@ function stopBackend(): void {
     }
   } else {
     try {
-      process.kill(pid, 'SIGTERM');
+      process.kill(-pid, 'SIGTERM');
     } catch {
-      // ignore
+      try {
+        process.kill(pid, 'SIGTERM');
+      } catch {
+        // ignore
+      }
     }
   }
 }
@@ -578,7 +645,7 @@ async function createWindow(): Promise<void> {
     minHeight: 620,
     backgroundColor: '#1C1C1C',
     title: 'Stratum',
-    icon: path.join(PROJECT_ROOT, 'assets', 'icon.ico'),
+    icon: getWindowIconPath(),
     autoHideMenuBar: true,
     show: false,
     webPreferences: {
@@ -807,9 +874,18 @@ app.whenReady().then(async () => {
     app.quit();
   }
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      void createWindow();
+  app.on('activate', async () => {
+    if (activatingWindow || BrowserWindow.getAllWindows().length > 0) return;
+    activatingWindow = true;
+    try {
+      if (!backendProc) {
+        await startBackend();
+      }
+      await createWindow();
+    } catch (err) {
+      dialog.showErrorBox('Stratum 시작 오류', String(err));
+    } finally {
+      activatingWindow = false;
     }
   });
 });
@@ -820,7 +896,9 @@ app.on('before-quit', () => {
 });
 
 app.on('window-all-closed', () => {
-  isQuitting = true;
-  stopBackend();
-  if (process.platform !== 'darwin') app.quit();
+  if (process.platform !== 'darwin') {
+    isQuitting = true;
+    stopBackend();
+    app.quit();
+  }
 });

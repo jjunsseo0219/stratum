@@ -99,7 +99,6 @@ class GraphBridge:
         self.vault.ensure_link_index(force=rebuild)
         meta_map = self.vault.get_note_meta_map()
         outbound_map = self.vault.get_outbound_map()
-        inbound_map = self.vault.get_inbound_map()
         git_hist = _get_git_file_history(config.VAULT_ROOT)
 
         docs_raw: list[dict[str, Any]] = []

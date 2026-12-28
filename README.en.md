@@ -1,6 +1,7 @@
 # Stratum
 
 ![Version](https://img.shields.io/badge/version-v0.2.0--beta-e09145)
+[![CI](https://github.com/jjunsseo0219/stratum/actions/workflows/ci.yml/badge.svg)](https://github.com/jjunsseo0219/stratum/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/platform-Windows%20verified%20%7C%20macOS%2FLinux%20untested-78716c)
 ![License](https://img.shields.io/badge/license-MIT-4ca87b)
 
@@ -163,7 +164,9 @@ stratum/
 
 ## MCP Server Setup (Claude Code / Cursor / Antigravity)
 
-Stratum ships a standalone stdio MCP server at [mcp_server/server.py](mcp_server/server.py) with **16 built-in tools** (`search_wiki`, `read_wiki_note`, `open_note`, `propose_edit`, `list_pending_reviews`, `inbox_submit`, `automation_status`, `automation_run_now`, `handoff_*`, `exam_analyze`, `office_convert`, `vault_lint`, `vault_chronicle`, `generate_chronicle_report`). It works even when the Stratum UI is closed (graceful file-mode fallback).
+Stratum ships a standalone stdio MCP server at [mcp_server/server.py](mcp_server/server.py) with **11 built-in core tools** (`search_wiki`, `read_wiki_note`, `open_note`, `propose_edit`, `list_pending_reviews`, `inbox_submit`, `automation_status`, `automation_run_now`, `vault_lint`, `vault_chronicle`, `generate_chronicle_report`). It works even when the Stratum UI is closed (graceful file-mode fallback).
+
+Plugin-specific tools (`handoff_*`, `exam_analyze`, `office_convert`, etc.) are dynamically registered when the corresponding external plugins are installed and enabled.
 
 Add this to your MCP client config:
 
@@ -197,6 +200,17 @@ npm run build
 ```
 
 `mcp_server/stratum_bridge.py` is bundled in this repository, and `npm run test:server` sets `STRATUM_DISABLE_DOTENV=1` so local `.env` files do not leak into automated tests.
+
+---
+
+## Contributing
+
+Bug reports, feature ideas, documentation updates, and pull requests are welcome.
+
+- Development setup and PR guidelines: [CONTRIBUTING.md](CONTRIBUTING.md)
+- Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+- Release notes and changelog: [CHANGELOG.md](CHANGELOG.md)
+- Reporting security issues: [SECURITY.md](SECURITY.md)
 
 ---
 

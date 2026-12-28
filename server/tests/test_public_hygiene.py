@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import importlib.util
+import ast
 import os
 import tempfile
 import unittest
@@ -170,6 +170,53 @@ class PublicHygieneTests(unittest.TestCase):
         self.assertEqual(stratum_bridge._normalize_area(""), "문서·위키")
         self.assertEqual(stratum_bridge._normalize_area("커스텀 영역"), "커스텀 영역")
         self.assertEqual(len(stratum_bridge._normalize_area("a" * 60)), 40)
+
+    def test_readme_mcp_core_tools_match_server(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        server_py = repo_root / "mcp_server" / "server.py"
+        tree = ast.parse(server_py.read_text(encoding="utf-8"), filename=str(server_py))
+
+        discovered: set[str] = set()
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for dec in node.decorator_list:
+                if (
+                    isinstance(dec, ast.Call)
+                    and isinstance(dec.func, ast.Attribute)
+                    and isinstance(dec.func.value, ast.Name)
+                    and dec.func.value.id == "server"
+                    and dec.func.attr == "tool"
+                ):
+                    discovered.add(node.name)
+
+        expected = {
+            "search_wiki",
+            "read_wiki_note",
+            "open_note",
+            "propose_edit",
+            "list_pending_reviews",
+            "inbox_submit",
+            "automation_status",
+            "automation_run_now",
+            "vault_lint",
+            "vault_chronicle",
+            "generate_chronicle_report",
+        }
+        self.assertEqual(discovered, expected)
+        self.assertEqual(len(discovered), 11)
+
+        readme_ko = (repo_root / "README.md").read_text(encoding="utf-8")
+        readme_en = (repo_root / "README.en.md").read_text(encoding="utf-8")
+
+        for name in expected:
+            self.assertIn(f"`{name}`", readme_ko, f"README.md missing MCP tool `{name}`")
+            self.assertIn(f"`{name}`", readme_en, f"README.en.md missing MCP tool `{name}`")
+
+        self.assertNotIn("16개 핵심 도구", readme_ko)
+        self.assertNotIn("16 built-in tools", readme_en)
+        self.assertIn("11개", readme_ko)
+        self.assertIn("11 built-in core tools", readme_en)
 
 
 if __name__ == "__main__":
