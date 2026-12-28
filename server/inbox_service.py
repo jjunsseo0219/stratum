@@ -14,21 +14,27 @@ from typing import Any
 
 from . import config
 
-PLUGIN_SUBDIRS = {
-    "exam-analyzer": "exam",
-    "office-converter": "office",
-}
+DEFAULT_SAFE_INBOX_EXTS: frozenset[str] = frozenset({
+    ".pdf",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".hwpx",
+    ".hwp",
+    ".docx",
+    ".pptx",
+    ".xlsx",
+    ".csv",
+    ".txt",
+    ".md",
+})
 
-PLUGIN_ALLOWED_EXTS: dict[str, frozenset[str]] = {
-    "exam-analyzer": frozenset({".pdf", ".png", ".jpg", ".jpeg", ".webp"}),
-    "office-converter": frozenset({".hwpx", ".hwp", ".docx", ".pptx", ".xlsx", ".csv"}),
-}
-ALL_ALLOWED_EXTS = frozenset().union(*PLUGIN_ALLOWED_EXTS.values())
 
-
-def _allowed_exts_for_plugin(plugin_id: str) -> frozenset[str]:
+def _sanitize_subdir(plugin_id: str) -> str:
     pid = (plugin_id or "").strip().lower()
-    return PLUGIN_ALLOWED_EXTS.get(pid, ALL_ALLOWED_EXTS)
+    cleaned = re.sub(r"[^a-z0-9_-]+", "-", pid).strip("-")
+    return cleaned or "general"
 
 
 def compute_file_sha256(fp: Path) -> str:
@@ -48,11 +54,7 @@ def _now_iso() -> str:
 
 
 def _plugin_subdir(plugin_id: str) -> str:
-    pid = (plugin_id or "").strip().lower()
-    if pid in PLUGIN_SUBDIRS:
-        return PLUGIN_SUBDIRS[pid]
-    cleaned = re.sub(r"[^a-z0-9_-]+", "-", pid).strip("-")
-    return cleaned or "general"
+    return _sanitize_subdir(plugin_id)
 
 
 class InboxService:
@@ -66,7 +68,7 @@ class InboxService:
             cfg = self.plugin_loader.get_inbox_config(plugin_id)
             if cfg and cfg.get("allowed_extensions"):
                 return frozenset(str(e).lower() for e in cfg["allowed_extensions"])
-        return _allowed_exts_for_plugin(plugin_id)
+        return DEFAULT_SAFE_INBOX_EXTS
 
     def _subdir(self, plugin_id: str) -> str:
         if self.plugin_loader is not None and hasattr(self.plugin_loader, "get_inbox_config"):
@@ -97,7 +99,7 @@ class InboxService:
     def submit_file(
         self,
         file_path: str,
-        plugin_id: str = "exam-analyzer",
+        plugin_id: str = "general",
         copy_to_inbox: bool = True,
     ) -> dict[str, Any]:
         _ = copy_to_inbox  # Files must already reside inside INBOX_DIR (use stage_uploaded_file or native picker).
@@ -119,7 +121,7 @@ class InboxService:
                     "duplicate": True,
                     "sha256": sha256,
                     "item": existing,
-                    "message": f"이미 등록된 동일 파일입니다 ({existing.get('filename', src.name)}).",
+                    "message": f"Duplicate file already queued ({existing.get('filename', src.name)}).",
                 }
 
         subdir = self._subdir(plugin_id)
@@ -130,7 +132,7 @@ class InboxService:
         item: dict[str, Any] = {
             "id": f"inb_{stamp}_{uuid.uuid4().hex[:8]}",
             "sha256": sha256,
-            "plugin_id": (plugin_id or "exam-analyzer").strip() or "exam-analyzer",
+            "plugin_id": (plugin_id or "general").strip() or "general",
             "subdir": subdir,
             "filename": Path(inbox_path).name,
             "original_path": inbox_path,
@@ -155,7 +157,7 @@ class InboxService:
         self,
         filename: str,
         temp_file: Path,
-        plugin_id: str = "exam-analyzer",
+        plugin_id: str = "general",
     ) -> dict[str, Any]:
         """Safely stage a streamed upload into INBOX_DIR/<subdir>/ and register it in the queue."""
         raw_name = Path(str(filename or "").replace("\\", "/")).name
@@ -177,7 +179,7 @@ class InboxService:
                     "duplicate": True,
                     "sha256": sha256,
                     "item": existing,
-                    "message": f"이미 등록된 동일 파일입니다 ({existing.get('filename', cleaned)}).",
+                    "message": f"Duplicate file already queued ({existing.get('filename', cleaned)}).",
                 }
 
         subdir = self._subdir(plugin_id)
@@ -225,15 +227,19 @@ class InboxService:
 
     def scan_plugin_folder(
         self,
-        plugin_id: str = "exam-analyzer",
-        allowed_exts: tuple[str, ...] = (".pdf", ".png", ".jpg", ".jpeg", ".webp"),
+        plugin_id: str = "general",
+        allowed_exts: tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
         subdir = self._subdir(plugin_id)
         target_dir = config.INBOX_DIR.resolve() / subdir
         if not target_dir.is_dir():
             return {"scanned": 0, "added": [], "duplicates": [], "scan_dir": str(target_dir)}
 
-        norm_exts = {e.lower() for e in allowed_exts}
+        norm_exts = (
+            {e.lower() for e in allowed_exts}
+            if allowed_exts is not None
+            else set(self._allowed_exts(plugin_id))
+        )
         added: list[dict[str, Any]] = []
         duplicates: list[dict[str, Any]] = []
         scanned = 0

@@ -15,15 +15,6 @@ from starlette.routing import Match, Route
 
 logger = logging.getLogger("stratum.plugin_runtime")
 
-AUTOMATION_COUNTER_KEYS = (
-    "exams_submitted",
-    "exams_analyzed",
-    "exams_auto_approved",
-    "office_submitted",
-    "office_converted",
-    "errors",
-)
-
 
 @dataclass(frozen=True)
 class PluginContext:
@@ -185,7 +176,7 @@ class PluginRuntime:
         discover_fn: Callable[[Path, tuple[str, ...], float, bool], list[Path]],
         append_event_fn: Callable[..., dict[str, Any]],
     ) -> dict[str, int]:
-        totals: dict[str, int] = {k: 0 for k in AUTOMATION_COUNTER_KEYS}
+        totals: dict[str, int] = {"errors": 0}
         for plugin, mod in self._iter_loaded_plugins(enabled_only=True):
             run_fn = getattr(mod, "run_automation_cycle", None)
             if not callable(run_fn):
@@ -197,16 +188,18 @@ class PluginRuntime:
                 pid = str(plugin.get("id") or "plugin")
                 logger.warning("run_automation_cycle failed for plugin '%s': %s", pid, exc)
                 try:
-                    ev = append_event_fn("error", pid, f"플러그인 자동화 실패: {exc}")
+                    ev = append_event_fn("error", pid, f"Plugin automation failed: {exc}")
                     self.ctx.vault_watcher.broadcast("automation_event", ev)
                 except Exception:
                     pass
                 continue
             if isinstance(delta, dict):
-                for key in AUTOMATION_COUNTER_KEYS:
-                    if key in delta:
-                        try:
-                            totals[key] += int(delta[key] or 0)
-                        except (TypeError, ValueError):
-                            pass
+                for key, val in delta.items():
+                    if not isinstance(key, str) or not key.strip():
+                        continue
+                    try:
+                        inc = int(val or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    totals[key] = totals.get(key, 0) + inc
         return totals

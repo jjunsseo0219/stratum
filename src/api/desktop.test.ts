@@ -6,6 +6,7 @@ import {
   listRecentVaults,
   openExternal,
   openWithDefaultApp,
+  pickInboxFile,
   setDesktopLocale,
   showInFolder,
   startFileDrag,
@@ -26,6 +27,7 @@ describe('desktop bridge boundary', () => {
     expect(startFileDrag('프로젝트/test.md')).toBe(false);
     expect((await showInFolder('프로젝트/test.md')).ok).toBe(false);
     expect((await openWithDefaultApp('프로젝트/test.md')).ok).toBe(false);
+    expect((await pickInboxFile({ pluginId: 'custom-importer', subdir: 'notes', extensions: ['txt'] })).ok).toBe(false);
     expect(await listRecentVaults()).toEqual({ ok: false, current: '', vaults: [] });
     expect((await switchVault('/tmp/vault-b')).ok).toBe(false);
     await setDesktopLocale('en');
@@ -40,6 +42,7 @@ describe('desktop bridge boundary', () => {
       showInFolder: vi.fn().mockResolvedValue({ ok: true }),
       openWithDefaultApp: vi.fn().mockResolvedValue({ ok: true }),
       startFileDrag: vi.fn(),
+      pickInboxFile: vi.fn().mockResolvedValue({ ok: true, inboxPath: '/inbox/notes/a.txt', filename: 'a.txt' }),
       listRecentVaults: vi.fn().mockResolvedValue({
         ok: true,
         current: 'C:/vault-a',
@@ -60,6 +63,20 @@ describe('desktop bridge boundary', () => {
     expect(mockBridge.showInFolder).toHaveBeenCalledWith('내신/exam.pdf');
     expect(await openWithDefaultApp('내신/exam.pdf')).toEqual({ ok: true });
     expect(mockBridge.openWithDefaultApp).toHaveBeenCalledWith('내신/exam.pdf');
+    expect(
+      await pickInboxFile({
+        pluginId: 'custom-importer',
+        subdir: 'notes',
+        extensions: ['txt', 'md'],
+        title: 'Select Note',
+      })
+    ).toEqual({ ok: true, inboxPath: '/inbox/notes/a.txt', filename: 'a.txt' });
+    expect(mockBridge.pickInboxFile).toHaveBeenCalledWith({
+      pluginId: 'custom-importer',
+      subdir: 'notes',
+      extensions: ['txt', 'md'],
+      title: 'Select Note',
+    });
     expect((await listRecentVaults()).current).toBe('C:/vault-a');
     expect(await switchVault('C:/vault-b')).toEqual({ ok: true, vaultRoot: 'C:/vault-b' });
     await setDesktopLocale('en');

@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Windows Python discovery**: Probe `py -3` and verify `sys.version_info >= (3, 11)` before falling back to `python` / `python3` in both `scripts/run-python.mjs` and `electron/main.ts`, avoiding the Windows Store alias stub (exit `9009`).
 
 ### Added
+- **Plugin pre-install security inspection & consent UX**: Added `POST /api/plugins/inspect` (dry-run archive verification returning manifest metadata, permissions, `.py` files, entrypoints, `already_installed`, and SHA-256 without writing to `USER_PLUGINS_DIR`) and a mandatory Settings consent modal prior to installing third-party `.zip` plugins.
+- **One-click desktop packaging & release workflow**: Added `electron-builder.yml`, `scripts/prepare-python-bundle.mjs` (Astral `python-build-standalone` CPython 3.12 bundler with Vitest unit tests), packaged-mode path resolution (`app.isPackaged`, `STRATUM_PROJECT_ROOT`, `STRATUM_PYTHON_EXE`), and `.github/workflows/release.yml` for Windows/macOS/Linux installers + SHA-256 checksums.
+- **Plugin SDK documentation**: Added `docs/plugin-sdk.md` and updated `plugins/README.md` (bilingual EN/KO) and `SECURITY.md` with the third-party plugin host-process trust model.
 - **Multi-vault isolation & switcher**: Isolate per-vault state (`cache/vault_index.sqlite`, `proposals/`, `audit/proposals/`, `recovery/`, `chat/`, `inbox/`, `inbox-index.json`, `handoff/`, `automation-config.json`, `automation-log.jsonl`) under `APP_DATA_DIR/vaults/<vault-id>/` with one-time non-destructive legacy migration, plus Electron Recent Vaults one-click switching (`stratum:list-recent-vaults`, `stratum:switch-vault`).
 - **Universal LLM chat providers**: Replaced single-plugin CLI coupling with a multi-provider registry (`rag-fallback`, `ollama`, `openai-compatible`, `anthropic`, and expanded CLI support for `gemini`, `agy`, `claude`, `codex`) featuring `POST /api/chat/test`, masked API key storage (`0o600`), and Settings UI configuration.
 - **Machine-readable API error codes**: Added `error_code` (`NOT_FOUND`, `FORBIDDEN`, `CONFLICT`, `ALREADY_EXISTS`, `INVALID_REQUEST`) to expected backend error responses while keeping unexpected HTTP 500 bodies redacted.
@@ -24,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Open-source governance files: `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `CHANGELOG.md`, GitHub issue templates, and pull request template.
 
 ### Changed
+- **Core-plugin decoupling**: Removed hardcoded personal folder `"대화기록"` from `SKIP_DIRS` (replaced with `STRATUM_IGNORE_DIRS` env var), replaced hardcoded Korean category colors in `ChroniclePane.tsx` with a deterministic palette, removed hardcoded `exam-analyzer` / `office-converter` registries from `InboxService`, `PluginRuntime`, `AutomationService`, `stratum_bridge`, and Electron `pickInboxFile`, and added `plugin_settings` namespace support in `automation-config.json`.
 - **Complete KO/EN i18n**: Localized Electron dialogs/errors (`stratum:set-locale`), AI chat prompts and RAG fallback output (`Accept-Language` / `lang`), Settings and AI Chat UI strings, and backend validation messages.
 - Synchronized `README.md` and `README.en.md` to document the **11 built-in core MCP tools** separately from dynamically registered plugin tools (`handoff_*`, `exam_analyze`, `office_convert`, etc.), and added CI badges and contributing links.
 

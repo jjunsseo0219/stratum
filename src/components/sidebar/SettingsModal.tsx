@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, Copy, FolderOpen, MessageSquare, Palette, Play, Puzzle, RefreshCw, Settings, Trash2, Upload, X } from 'lucide-react';
+import { AlertTriangle, Bot, Copy, FolderOpen, MessageSquare, Palette, Play, Puzzle, RefreshCw, Settings, Trash2, Upload, X } from 'lucide-react';
 import { api } from '../../api/client';
 import { isDesktopApp, listRecentVaults, openVaultFolder, pickVaultFolder, switchVault } from '../../api/desktop';
 import { useI18n } from '../../i18n';
 import { useWorkspace } from '../../state/workspaceStore';
-import type { AutomationConfig, AutomationStatusResponse, ChatHealth, ChatProvider, PaletteId, PluginManifestSummary, RecentVaultEntry, SearchConfigResponse, SearchProvider } from '../../types/vault';
+import type { AutomationConfig, AutomationStatusResponse, ChatHealth, ChatProvider, PaletteId, PluginInspectResponse, PluginManifestSummary, RecentVaultEntry, SearchConfigResponse, SearchProvider } from '../../types/vault';
 
 const PERM_LABELS: Record<string, { ko: string; en: string }> = {
   'vault:read': { ko: '노트 읽기', en: 'Read notes' },
@@ -12,8 +12,11 @@ const PERM_LABELS: Record<string, { ko: string; en: string }> = {
   'inbox:process': { ko: '외부 파일 처리', en: 'Process inbox files' },
   network: { ko: '네트워크', en: 'Network' },
   'ui:panel': { ko: '화면 패널', en: 'UI panel' },
+  'ui:command': { ko: '명령어 등록', en: 'Register commands' },
   'shell:open': { ko: '기본 앱 열기', en: 'Open default app' },
 };
+
+const SENSITIVE_PERMS = new Set(['vault:write', 'inbox:process', 'network', 'shell:open']);
 
 const PALETTE_OPTIONS: { id: PaletteId; label: string; labelEn: string; desc: string; descEn: string; swatch: string; sub: string }[] = [
   { id: 'terra-amber', label: '테라 앰버', labelEn: 'Terra Amber', desc: '기본 · 지층/사암', descEn: 'Default · Sandstone', swatch: '#e09145', sub: '#c26a27' },
@@ -50,6 +53,9 @@ export function SettingsModal() {
   const [userPluginsDir, setUserPluginsDir] = useState('');
   const [pluginsLoading, setPluginsLoading] = useState(false);
   const [installingPlugin, setInstallingPlugin] = useState(false);
+  const [inspectingPlugin, setInspectingPlugin] = useState(false);
+  const [pendingInstall, setPendingInstall] = useState<{ file: File; inspection: PluginInspectResponse } | null>(null);
+  const [trustConfirmed, setTrustConfirmed] = useState(false);
   const [uninstallingId, setUninstallingId] = useState<string | null>(null);
   const pluginFileInputRef = useRef<HTMLInputElement | null>(null);
   const [chatHealth, setChatHealth] = useState<ChatHealth | null>(null);
@@ -411,20 +417,42 @@ export function SettingsModal() {
 
   const handleInstallPluginFile = async (file: File | null) => {
     if (!file) return;
-    setInstallingPlugin(true);
+    setInspectingPlugin(true);
     try {
-      const res = await api.installPluginZip(file);
-      await refreshPlugins();
-      setPluginEnabledLocal(res.plugin.id, Boolean(res.plugin.valid && res.plugin.enabled));
-      notify(tx(`플러그인 설치 완료: ${res.plugin.name}`, `Plugin installed: ${res.plugin.name}`));
+      const inspection = await api.inspectPluginZip(file);
+      setPendingInstall({ file, inspection });
+      setTrustConfirmed(false);
     } catch (err) {
-      notify(`${tx('플러그인 설치 실패', 'Plugin install failed')}: ${String(err)}`, 'error');
+      notify(`${tx('플러그인 검사 실패', 'Plugin inspection failed')}: ${String(err)}`, 'error');
     } finally {
-      setInstallingPlugin(false);
+      setInspectingPlugin(false);
       if (pluginFileInputRef.current) {
         pluginFileInputRef.current.value = '';
       }
     }
+  };
+
+  const handleConfirmPluginInstall = async () => {
+    if (!pendingInstall || !trustConfirmed) return;
+    setInstallingPlugin(true);
+    try {
+      const res = await api.installPluginZip(pendingInstall.file);
+      await refreshPlugins();
+      setPluginEnabledLocal(res.plugin.id, Boolean(res.plugin.valid && res.plugin.enabled));
+      notify(tx(`플러그인 설치 완료: ${res.plugin.name}`, `Plugin installed: ${res.plugin.name}`));
+      setPendingInstall(null);
+      setTrustConfirmed(false);
+    } catch (err) {
+      notify(`${tx('플러그인 설치 실패', 'Plugin install failed')}: ${String(err)}`, 'error');
+    } finally {
+      setInstallingPlugin(false);
+    }
+  };
+
+  const handleCancelPluginInstall = () => {
+    if (installingPlugin) return;
+    setPendingInstall(null);
+    setTrustConfirmed(false);
   };
 
   const handleUninstallPlugin = async (plugin: PluginManifestSummary) => {
@@ -1154,11 +1182,15 @@ export function SettingsModal() {
                       type="button"
                       className="ui-btn primary"
                       style={{ padding: '4px 10px', fontSize: 12 }}
-                      disabled={installingPlugin}
+                      disabled={installingPlugin || inspectingPlugin}
                       onClick={() => pluginFileInputRef.current?.click()}
                     >
                       <Upload size={12} />
-                      {installingPlugin ? tx('설치 중...', 'Installing...') : tx('플러그인 설치 (.zip)', 'Install Plugin (.zip)')}
+                      {inspectingPlugin
+                        ? tx('검사 중...', 'Inspecting...')
+                        : installingPlugin
+                          ? tx('설치 중...', 'Installing...')
+                          : tx('플러그인 설치 (.zip)', 'Install Plugin (.zip)')}
                     </button>
                   </div>
                 </div>
@@ -1245,6 +1277,159 @@ export function SettingsModal() {
           </div>
         </div>
       </div>
+
+      {pendingInstall && (
+        <div
+          className="modal-backdrop center"
+          style={{ zIndex: 1100 }}
+          onClick={(e) => {
+            e.stopPropagation();
+            handleCancelPluginInstall();
+          }}
+        >
+          <div
+            className="modal-card"
+            style={{ maxWidth: 560, width: 'min(92vw, 560px)', display: 'flex', flexDirection: 'column', maxHeight: '82vh' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-head">
+              <strong style={{ fontSize: 14, display: 'flex', alignItems: 'center', gap: 6 }}>
+                <AlertTriangle size={15} style={{ color: 'rgb(var(--color-orange-rgb))' }} />
+                {tx('플러그인 설치 전 보안 확인', 'Review Plugin Security Before Installing')}
+              </strong>
+              <button className="icon-btn" onClick={handleCancelPluginInstall} disabled={installingPlugin}>
+                <X size={16} />
+              </button>
+            </div>
+            <div className="modal-body" style={{ display: 'flex', flexDirection: 'column', gap: 12, fontSize: 12.5, overflowY: 'auto' }}>
+              <div className="insp-card" style={{ cursor: 'default', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <strong>{pendingInstall.inspection.plugin.name}</strong>
+                  <span className="chip">{pendingInstall.inspection.plugin.id}</span>
+                  <span className="chip">v{pendingInstall.inspection.plugin.version}</span>
+                  {pendingInstall.inspection.already_installed && (
+                    <span className="chip warn">{tx('기존 플러그인 덮어쓰기', 'Update existing plugin')}</span>
+                  )}
+                </div>
+                {pendingInstall.inspection.plugin.description && (
+                  <div className="insp-card-sub">{pendingInstall.inspection.plugin.description}</div>
+                )}
+                <div style={{ fontSize: 11, color: 'var(--text-faint)', marginTop: 2, wordBreak: 'break-all' }}>
+                  SHA-256: <code>{pendingInstall.inspection.sha256}</code>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--text-faint)' }}>
+                  {tx(
+                    `파일 ${pendingInstall.inspection.file_count}개 · ${(pendingInstall.inspection.total_bytes / 1024).toFixed(1)} KB`,
+                    `${pendingInstall.inspection.file_count} files · ${(pendingInstall.inspection.total_bytes / 1024).toFixed(1)} KB`
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <div style={{ fontWeight: 600, marginBottom: 4 }}>{tx('요청 권한', 'Requested Permissions')}</div>
+                {pendingInstall.inspection.plugin.permissions.length === 0 ? (
+                  <div style={{ fontSize: 12, color: 'var(--text-faint)' }}>{tx('선언된 권한 없음', 'No declared permissions')}</div>
+                ) : (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {pendingInstall.inspection.plugin.permissions.map((perm) => (
+                      <span
+                        key={perm}
+                        className={`chip ${SENSITIVE_PERMS.has(perm) ? 'warn' : ''}`}
+                        title={perm}
+                      >
+                        {PERM_LABELS[perm] ? tx(PERM_LABELS[perm].ko, PERM_LABELS[perm].en) : perm}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div
+                style={{
+                  border: '1px solid rgba(var(--color-orange-rgb), 0.45)',
+                  background: 'rgba(var(--color-orange-rgb), 0.08)',
+                  borderRadius: 6,
+                  padding: '10px 12px',
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ fontWeight: 600, color: 'rgb(var(--color-orange-rgb))' }}>
+                  {tx(
+                    '주의: 플러그인 코드는 로컬 백엔드 프로세스에서 직접 실행됩니다.',
+                    'Warning: Plugin Python code executes directly inside your local backend process.'
+                  )}
+                </div>
+                <div style={{ color: 'var(--text-normal)' }}>
+                  {tx(
+                    '서드파티 플러그인은 OS/WASM 샌드박스로 격리되지 않습니다. 신뢰할 수 있는 출처의 .zip 파일만 설치하세요.',
+                    'Third-party plugins are not OS/WASM sandboxed. Only install .zip archives from sources you trust.'
+                  )}
+                </div>
+                {(pendingInstall.inspection.plugin.entry.backend || pendingInstall.inspection.plugin.entry.mcp) && (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    {pendingInstall.inspection.plugin.entry.backend && (
+                      <div>backend entry: <code>{pendingInstall.inspection.plugin.entry.backend}</code></div>
+                    )}
+                    {pendingInstall.inspection.plugin.entry.mcp && (
+                      <div>mcp entry: <code>{pendingInstall.inspection.plugin.entry.mcp}</code></div>
+                    )}
+                  </div>
+                )}
+                {pendingInstall.inspection.python_files.length > 0 && (
+                  <div style={{ fontSize: 11.5 }}>
+                    <div style={{ fontWeight: 600, marginBottom: 2 }}>
+                      {tx('포함된 Python 파일', 'Included Python Files')} ({pendingInstall.inspection.python_files.length})
+                    </div>
+                    <ul style={{ margin: 0, paddingLeft: 16, maxHeight: 110, overflowY: 'auto', fontFamily: 'var(--font-mono)', fontSize: 11 }}>
+                      {pendingInstall.inspection.python_files.map((fp) => (
+                        <li key={fp}>{fp}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontSize: 12, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={trustConfirmed}
+                  onChange={(e) => setTrustConfirmed(e.target.checked)}
+                  style={{ marginTop: 2 }}
+                />
+                <span>
+                  {tx(
+                    '이 플러그인의 출처를 신뢰하며, 로컬 백엔드 프로세스에서 Python 코드가 실행될 수 있음을 이해했습니다.',
+                    'I trust the source of this plugin and understand it can execute Python code inside the local backend process.'
+                  )}
+                </span>
+              </label>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingTop: 4 }}>
+                <button
+                  type="button"
+                  className="ui-btn"
+                  disabled={installingPlugin}
+                  onClick={handleCancelPluginInstall}
+                >
+                  {tx('취소', 'Cancel')}
+                </button>
+                <button
+                  type="button"
+                  className="ui-btn primary"
+                  disabled={!trustConfirmed || installingPlugin}
+                  onClick={() => void handleConfirmPluginInstall()}
+                >
+                  {installingPlugin ? tx('설치 중...', 'Installing...') : tx('확인 및 설치', 'Confirm & Install')}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

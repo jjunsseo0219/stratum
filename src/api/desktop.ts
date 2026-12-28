@@ -1,4 +1,4 @@
-import type { DesktopActionResult, RecentVaultEntry } from '../types/vault';
+import type { DesktopActionResult, PickInboxFileOptions, RecentVaultEntry } from '../types/vault';
 
 function desktopMsg(ko: string, en: string): string {
   try {
@@ -63,7 +63,7 @@ export function startFileDrag(relPath: string): boolean {
 }
 
 export async function pickInboxFile(
-  pluginId: 'exam-analyzer' | 'office-converter'
+  options: PickInboxFileOptions | string
 ): Promise<{ ok: boolean; canceled?: boolean; inboxPath?: string; filename?: string; error?: string }> {
   if (!isDesktopApp() || !window.stratum?.pickInboxFile) {
     return {
@@ -71,7 +71,7 @@ export async function pickInboxFile(
       error: desktopMsg('데스크톱 앱에서만 파일 선택 다이얼로그를 지원합니다.', 'File picker dialog is only supported in the desktop app.'),
     };
   }
-  return window.stratum.pickInboxFile(pluginId);
+  return window.stratum.pickInboxFile(options);
 }
 
 export async function pickVaultFolder(): Promise<{

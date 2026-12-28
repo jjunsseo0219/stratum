@@ -20,7 +20,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const PROJECT_ROOT = path.resolve(__dirname, '..');
+const IS_PACKAGED = app.isPackaged;
+const PROJECT_ROOT = IS_PACKAGED ? process.resourcesPath : path.resolve(__dirname, '..');
 
 function loadDotEnv(envPath: string): void {
   if (process.env.STRATUM_DISABLE_DOTENV?.trim() === '1') {
@@ -91,6 +92,21 @@ function resolvePythonCommand(): PythonCommand {
   if (envPy) {
     return { command: envPy, prefixArgs: [] };
   }
+  const bundledCandidates =
+    process.platform === 'win32'
+      ? [
+          path.join(PROJECT_ROOT, 'bundled-python', 'python.exe'),
+          path.join(PROJECT_ROOT, 'bundled-python', 'python', 'python.exe'),
+        ]
+      : [
+          path.join(PROJECT_ROOT, 'bundled-python', 'bin', 'python3'),
+          path.join(PROJECT_ROOT, 'bundled-python', 'python', 'bin', 'python3'),
+        ];
+  for (const bundledExe of bundledCandidates) {
+    if (fs.existsSync(bundledExe)) {
+      return { command: bundledExe, prefixArgs: [] };
+    }
+  }
   const winVenv = path.join(PROJECT_ROOT, '.venv', 'Scripts', 'python.exe');
   if (fs.existsSync(winVenv)) {
     return { command: winVenv, prefixArgs: [] };
@@ -121,8 +137,19 @@ function resolvePythonCommand(): PythonCommand {
   };
 }
 let vaultRoot = resolveInitialVaultRoot();
-const DIST_ROOT = path.join(PROJECT_ROOT, 'dist');
-const SKIP_DIRS = new Set(['.git', '.obsidian', '.raw', '.archive', '.sub', 'node_modules', '__pycache__', '대화기록']);
+const DIST_ROOT = IS_PACKAGED
+  ? (fs.existsSync(path.join(process.resourcesPath, 'app.asar.unpacked', 'dist'))
+      ? path.join(process.resourcesPath, 'app.asar.unpacked', 'dist')
+      : path.join(app.getAppPath(), 'dist'))
+  : path.join(PROJECT_ROOT, 'dist');
+const BASE_SKIP_DIRS = ['.git', '.obsidian', '.raw', '.archive', '.sub', 'node_modules', '__pycache__'];
+const SKIP_DIRS = new Set([
+  ...BASE_SKIP_DIRS,
+  ...(process.env.STRATUM_IGNORE_DIRS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean),
+]);
 const SENSITIVE_KEYWORDS = [
   '2fa',
   '비밀번호',
@@ -156,14 +183,22 @@ const SAFE_OPEN_EXTENSIONS = new Set([
   '.xlsx',
   '.csv',
 ]);
-const INBOX_PICKER_EXTS: Record<string, string[]> = {
-  'exam-analyzer': ['pdf', 'png', 'jpg', 'jpeg', 'webp'],
-  'office-converter': ['hwpx', 'hwp', 'docx', 'pptx', 'xlsx', 'csv'],
-};
-const INBOX_SUBDIRS: Record<string, string> = {
-  'exam-analyzer': 'exam',
-  'office-converter': 'office',
-};
+const SAFE_INBOX_PICKER_EXTS = new Set([
+  'pdf',
+  'png',
+  'jpg',
+  'jpeg',
+  'webp',
+  'hwpx',
+  'hwp',
+  'docx',
+  'pptx',
+  'xlsx',
+  'csv',
+  'txt',
+  'md',
+]);
+const SUBDIR_SAFE_RE = /^[a-z0-9][a-z0-9_-]{0,48}$/;
 const MAX_PICKED_FILE_BYTES = 50 * 1024 * 1024;
 
 // Register privileged app:// scheme BEFORE app.whenReady()
@@ -591,6 +626,9 @@ async function spawnBackend(): Promise<{ ready: Promise<void> }> {
       STRATUM_AGENT_TOKEN: agentToken,
       STRATUM_VAULT: vaultRoot,
       STRATUM_APP_DATA_DIR: getAppDataDir(),
+      STRATUM_PACKAGED: IS_PACKAGED ? '1' : '0',
+      STRATUM_PROJECT_ROOT: PROJECT_ROOT,
+      STRATUM_PYTHON_EXE: pythonCmd.command,
       PYTHONUTF8: '1',
       PYTHONIOENCODING: 'utf-8',
     },
@@ -942,17 +980,34 @@ ipcMain.handle('stratum:open-with-default-app', async (ev, relOrInboxPath: strin
   return { ok: true };
 });
 
-ipcMain.handle('stratum:pick-inbox-file', async (ev, pluginId: string) => {
+ipcMain.handle('stratum:pick-inbox-file', async (ev, rawReq: unknown) => {
   if (!isTrustedIpcSender(ev)) return { ok: false, error: t('허용되지 않은 호출 출처입니다.', 'Untrusted IPC sender.') };
   if (!mainWindow || mainWindow.isDestroyed()) return { ok: false, error: t('창을 찾을 수 없습니다.', 'Main window not found.') };
-  const pid = pluginId === 'office-converter' ? 'office-converter' : 'exam-analyzer';
-  const allowedExts = INBOX_PICKER_EXTS[pid];
-  const subdir = INBOX_SUBDIRS[pid];
+
+  const reqObj =
+    rawReq && typeof rawReq === 'object'
+      ? (rawReq as { pluginId?: unknown; subdir?: unknown; extensions?: unknown; title?: unknown })
+      : { pluginId: typeof rawReq === 'string' ? rawReq : 'general' };
+
+  const rawPluginId = typeof reqObj.pluginId === 'string' ? reqObj.pluginId.trim().toLowerCase() : 'general';
+  const rawSubdir = typeof reqObj.subdir === 'string' ? reqObj.subdir.trim().toLowerCase() : rawPluginId;
+  const sanitizedSubdir = rawSubdir.replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  const subdir = SUBDIR_SAFE_RE.test(sanitizedSubdir) ? sanitizedSubdir : 'general';
+
+  const requestedExts = Array.isArray(reqObj.extensions)
+    ? reqObj.extensions
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim().toLowerCase().replace(/^\./, ''))
+        .filter((item) => SAFE_INBOX_PICKER_EXTS.has(item))
+    : [];
+  const allowedExts = requestedExts.length > 0 ? Array.from(new Set(requestedExts)) : Array.from(SAFE_INBOX_PICKER_EXTS);
+  const dialogTitle =
+    typeof reqObj.title === 'string' && reqObj.title.trim()
+      ? reqObj.title.trim().slice(0, 80)
+      : t('인박스 파일 선택', 'Select Inbox File');
+
   const res = await dialog.showOpenDialog(mainWindow, {
-    title:
-      pid === 'exam-analyzer'
-        ? t('시험지 파일 선택', 'Select Exam File')
-        : t('오피스·한글 문서 선택', 'Select Office / Document File'),
+    title: dialogTitle,
     properties: ['openFile'],
     filters: [{ name: 'Supported Documents', extensions: allowedExts }],
   });

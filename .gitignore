@@ -9,6 +9,7 @@ dist-electron/
 build/
 out/
 release/
+bundled-python/
 coverage/
 *.tsbuildinfo
 

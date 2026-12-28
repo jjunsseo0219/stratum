@@ -33,6 +33,7 @@ DEFAULT_AUTOMATION_CONFIG: dict[str, Any] = {
     "max_auto_approve_removed_lines": 5,
     "max_auto_approve_per_note_per_hour": 3,
     "protected_folders": [],
+    "plugin_settings": {},
 }
 
 PROTECTED_FRONTMATTER_KEYS = (
@@ -167,6 +168,13 @@ def normalize_automation_config(raw: dict[str, Any] | None) -> dict[str, Any]:
             50,
         ),
         "protected_folders": _normalize_folders(src.get("protected_folders")),
+        "plugin_settings": {
+            str(k): dict(v)
+            for k, v in (src.get("plugin_settings") or {}).items()
+            if isinstance(k, str) and k.strip() and isinstance(v, dict)
+        }
+        if isinstance(src.get("plugin_settings"), dict)
+        else {},
     }
 
 
@@ -368,9 +376,6 @@ class AutomationService:
         stats: dict[str, int] = {
             "proposal_auto_approved": 0,
             "proposal_held": 0,
-            "exam_analyzed": 0,
-            "exam_auto_approved": 0,
-            "office_converted": 0,
             "error": 0,
         }
         log_file = config.AUTOMATION_LOG_FILE
@@ -401,8 +406,8 @@ class AutomationService:
             if not isinstance(parsed, dict):
                 continue
             kind = str(parsed.get("kind") or "")
-            if kind in stats:
-                stats[kind] += 1
+            if kind:
+                stats[kind] = stats.get(kind, 0) + 1
             events.append(parsed)
         events.reverse()
         with self._lock:
@@ -627,11 +632,6 @@ class AutomationService:
         else:
             plugin_counts = {}
 
-        exams_submitted = int(plugin_counts.get("exams_submitted", 0))
-        exams_analyzed = int(plugin_counts.get("exams_analyzed", 0))
-        exams_auto_approved = int(plugin_counts.get("exams_auto_approved", 0))
-        office_submitted = int(plugin_counts.get("office_submitted", 0))
-        office_converted = int(plugin_counts.get("office_converted", 0))
         errors = int(plugin_counts.get("errors", 0))
 
         # Sweep offline-queued pending proposals that were never evaluated
@@ -651,41 +651,42 @@ class AutomationService:
                         proposals_held += 1
                 except Exception as exc:
                     errors += 1
-                    ev_err = self._append_event("error", str(rec.get("path") or pid), f"제안 평가 실패: {exc}")
+                    ev_err = self._append_event("error", str(rec.get("path") or pid), f"Proposal evaluation failed: {exc}")
                     self.vault_watcher.broadcast("automation_event", ev_err)
 
         cycle_result: dict[str, Any] = {
             "ok": True,
             "skipped": False,
             "ran_at": now_iso,
-            "exams_submitted": exams_submitted,
-            "exams_analyzed": exams_analyzed,
-            "exams_auto_approved": exams_auto_approved,
-            "office_submitted": office_submitted,
-            "office_converted": office_converted,
+            **{k: int(v or 0) for k, v in plugin_counts.items() if k != "errors"},
+            "plugin_counts": dict(plugin_counts),
             "proposals_auto_approved": proposals_auto_approved,
             "proposals_held": proposals_held,
             "errors": errors,
         }
         processed_total = (
-            exams_analyzed
-            + exams_auto_approved
-            + office_converted
+            sum(int(v or 0) for k, v in plugin_counts.items() if k != "errors")
             + proposals_auto_approved
             + proposals_held
             + errors
         )
         if processed_total > 0:
+            detail_parts = [
+                f"{k} {int(v or 0)}"
+                for k, v in plugin_counts.items()
+                if k != "errors" and int(v or 0) > 0
+            ]
+            detail_parts.append(f"auto-approved {proposals_auto_approved}")
+            detail_parts.append(f"held {proposals_held}")
+            if errors > 0:
+                detail_parts.append(f"errors {errors}")
             self.vault_watcher.broadcast(
                 "automation_event",
                 {
                     "ts": now_iso,
                     "kind": "cycle_summary",
                     "target": "automation",
-                    "detail": (
-                        f"시험지 {exams_analyzed} · 문서 {office_converted} · "
-                        f"자동승인 {proposals_auto_approved} · 보류 {proposals_held}"
-                    ),
+                    "detail": " · ".join(detail_parts),
                 },
             )
         with self._lock:

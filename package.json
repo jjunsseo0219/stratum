@@ -22,7 +22,10 @@
     "build": "tsc --noEmit && vite build && npm run build:electron",
     "start": "npm run build && electron .",
     "test": "vitest run",
-    "test:server": "cross-env STRATUM_DISABLE_DOTENV=1 node scripts/run-python.mjs -m unittest discover -s server/tests -v"
+    "test:server": "cross-env STRATUM_DISABLE_DOTENV=1 node scripts/run-python.mjs -m unittest discover -s server/tests -v",
+    "bundle:python": "node scripts/prepare-python-bundle.mjs",
+    "dist": "npm run build && npx --yes electron-builder@26.0.12 --config electron-builder.yml",
+    "dist:dir": "npm run build && npx --yes electron-builder@26.0.12 --dir --config electron-builder.yml"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.18.6",

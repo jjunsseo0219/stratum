@@ -76,6 +76,7 @@ export function ProposalReviewModal() {
     setModal,
     proposalSection,
     setProposalSection,
+    plugins,
     hasInboxContribution,
     requestConfirm,
     openFile,
@@ -92,6 +93,18 @@ export function ProposalReviewModal() {
 
   const examEnabled = hasInboxContribution('exam');
   const officeEnabled = hasInboxContribution('office');
+  const examPlugin = plugins.find(
+    (p) =>
+      p.valid &&
+      p.enabled &&
+      (Array.isArray(p.contributes?.inbox) && p.contributes.inbox.includes('exam') || p.id === 'exam-analyzer')
+  );
+  const officePlugin = plugins.find(
+    (p) =>
+      p.valid &&
+      p.enabled &&
+      (Array.isArray(p.contributes?.inbox) && p.contributes.inbox.includes('office') || p.id === 'office-converter')
+  );
   const section: ModalSection =
     proposalSection === 'exams' && !examEnabled
       ? 'proposals'
@@ -376,7 +389,14 @@ export function ProposalReviewModal() {
     if (isDesktopApp()) {
       setExamBusy(true);
       try {
-        const picked = await pickInboxFile('exam-analyzer');
+        const picked = await pickInboxFile({
+          pluginId: examPlugin?.id || 'exam-analyzer',
+          subdir: examPlugin?.inbox_config?.subdir || 'exam',
+          extensions: examPlugin?.inbox_config?.allowed_extensions?.length
+            ? examPlugin.inbox_config.allowed_extensions
+            : ['pdf', 'png', 'jpg', 'jpeg', 'webp'],
+          title: tx('시험지 파일 선택', 'Select Exam File'),
+        });
         if (picked.canceled) return;
         if (!picked.ok || !picked.inboxPath) {
           notify(`파일 선택 실패: ${picked.error || '알 수 없는 오류'}`, 'error');
@@ -478,7 +498,14 @@ export function ProposalReviewModal() {
     if (isDesktopApp()) {
       setOfficeBusy(true);
       try {
-        const picked = await pickInboxFile('office-converter');
+        const picked = await pickInboxFile({
+          pluginId: officePlugin?.id || 'office-converter',
+          subdir: officePlugin?.inbox_config?.subdir || 'office',
+          extensions: officePlugin?.inbox_config?.allowed_extensions?.length
+            ? officePlugin.inbox_config.allowed_extensions
+            : ['hwpx', 'hwp', 'docx', 'pptx', 'xlsx', 'csv'],
+          title: tx('오피스·한글 문서 선택', 'Select Office / Document File'),
+        });
         if (picked.canceled) return;
         if (!picked.ok || !picked.inboxPath) {
           notify(`파일 선택 실패: ${picked.error || '알 수 없는 오류'}`, 'error');

@@ -187,7 +187,8 @@ class TestSecurityRemediation(unittest.TestCase):
         self.assertEqual(up_ok.status_code, 201)
 
         # Duplicate upload returns duplicate=True without leaving an orphan file in INBOX_DIR
-        exam_dir = self.inbox / "exam"
+        exam_dir = Path(up_ok.json()["item"]["inbox_path"]).parent
+        self.assertTrue(exam_dir.resolve().is_relative_to(self.inbox.resolve()))
         files_before = sorted(p.name for p in exam_dir.iterdir())
         up_dup = self.client.post(
             "/api/inbox/upload",

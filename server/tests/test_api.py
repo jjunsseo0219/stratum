@@ -502,7 +502,7 @@ class TestStratumAPI(unittest.TestCase):
         self.assertEqual(r1.status_code, 201)
         self.assertFalse(r1.json()["duplicate"])
         item1 = r1.json()["item"]
-        self.assertEqual(item1["subdir"], "exam")
+        self.assertEqual(item1["subdir"], "exam-analyzer")
         self.assertTrue(Path(item1["inbox_path"]).is_file())
 
         # Different filename, identical bytes -> deduplicated (HTTP 200)

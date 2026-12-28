@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -289,11 +290,24 @@ class PluginLoader:
             raise ValueError(f"Symbolic links are not allowed in plugin archives: {info.filename}")
         return "/".join(parts)
 
-    def install_plugin_from_zip(self, zip_path: Path) -> dict[str, Any]:
+    def _stage_plugin_zip(
+        self,
+        zip_path: Path,
+        stage_root: Path,
+    ) -> tuple[Path, dict[str, Any], str, list[str], list[str], int]:
         if not zip_path.is_file():
             raise FileNotFoundError("Plugin .zip file not found.")
         if not zipfile.is_zipfile(str(zip_path)):
             raise ValueError("Not a valid .zip archive.")
+
+        digest = hashlib.sha256()
+        with zip_path.open("rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                digest.update(chunk)
+        sha256 = digest.hexdigest()
 
         bundled_ids = {
             str(p["id"])
@@ -301,78 +315,134 @@ class PluginLoader:
             if p.get("source") == "bundled"
         }
 
+        total_bytes = 0
+        entry_count = 0
+
+        with zipfile.ZipFile(str(zip_path), "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > MAX_PLUGIN_ZIP_ENTRIES:
+                raise ValueError(f"Archive entry count exceeds limit ({MAX_PLUGIN_ZIP_ENTRIES}).")
+            for info in infos:
+                entry_count += 1
+                rel_clean = self._validate_zip_member(info)
+                if not rel_clean:
+                    continue
+                total_bytes += max(0, int(info.file_size))
+                if total_bytes > MAX_PLUGIN_ZIP_UNCOMPRESSED_BYTES:
+                    raise ValueError("Archive uncompressed size exceeds limit (50MB).")
+
+                target = (stage_root / rel_clean).resolve()
+                try:
+                    target.relative_to(stage_root)
+                except ValueError as exc:
+                    raise ValueError(f"Archive entry escapes staging directory: {info.filename}") from exc
+
+                if info.is_dir():
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    written = 0
+                    with zf.open(info, "r") as src_f, target.open("wb") as dst_f:
+                        while True:
+                            chunk = src_f.read(65536)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            if written > MAX_PLUGIN_ZIP_UNCOMPRESSED_BYTES:
+                                raise ValueError("Archive uncompressed size exceeds limit (50MB).")
+                            dst_f.write(chunk)
+
+        if entry_count == 0:
+            raise ValueError("Empty .zip archive.")
+
+        # Locate manifest.json either at root or inside a single top-level directory.
+        if (stage_root / "manifest.json").is_file():
+            plugin_root = stage_root
+            try:
+                raw_manifest = json.loads((plugin_root / "manifest.json").read_text(encoding="utf-8"))
+            except Exception as exc:
+                raise ValueError(f"Failed to parse manifest.json: {exc}") from exc
+            plugin_id = str(raw_manifest.get("id") or "").strip() if isinstance(raw_manifest, dict) else ""
+            if not PLUGIN_ID_RE.match(plugin_id):
+                raise ValueError("id must match lowercase alphanumeric/hyphen (2-49 chars).")
+            wrapped = stage_root / f"__wrap_{plugin_id}" / plugin_id
+            wrapped.mkdir(parents=True, exist_ok=True)
+            for child in list(stage_root.iterdir()):
+                if child.name == f"__wrap_{plugin_id}":
+                    continue
+                shutil.move(str(child), str(wrapped / child.name))
+            plugin_root = wrapped
+        else:
+            top_dirs = [p for p in stage_root.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))]
+            top_files = [p for p in stage_root.iterdir() if p.is_file() and not p.name.startswith(".")]
+            if len(top_dirs) != 1 or top_files or not (top_dirs[0] / "manifest.json").is_file():
+                raise ValueError("Archive must contain manifest.json at root or inside a single top-level folder.")
+            plugin_root = top_dirs[0]
+
+        parsed = self._parse_manifest_dir(plugin_root, {}, source="user")
+        if not parsed["valid"]:
+            raise ValueError(str(parsed["error"] or "Invalid plugin manifest."))
+        plugin_id = str(parsed["id"])
+        if plugin_id in bundled_ids:
+            raise ValueError(f"Cannot overwrite bundled plugin '{plugin_id}' with an external plugin.")
+
+        files: list[str] = []
+        python_files: list[str] = []
+        actual_bytes = 0
+        resolved_plugin_root = plugin_root.resolve()
+        for fp in sorted(resolved_plugin_root.rglob("*"), key=lambda p: p.as_posix().lower()):
+            if not fp.is_file():
+                continue
+            rel_posix = fp.relative_to(resolved_plugin_root).as_posix()
+            files.append(rel_posix)
+            if fp.suffix.lower() == ".py":
+                python_files.append(rel_posix)
+            try:
+                actual_bytes += fp.stat().st_size
+            except OSError:
+                pass
+
+        return plugin_root, parsed, sha256, files, python_files, actual_bytes
+
+    def inspect_plugin_zip(self, zip_path: Path) -> dict[str, Any]:
+        """Dry-run inspect a plugin .zip without installing anything into USER_PLUGINS_DIR."""
+        with tempfile.TemporaryDirectory(prefix="stratum_plugin_inspect_") as tmp_dir:
+            stage_root = Path(tmp_dir).resolve()
+            _plugin_root, parsed, sha256, files, python_files, total_bytes = self._stage_plugin_zip(
+                zip_path, stage_root
+            )
+            entry = parsed.get("entry") if isinstance(parsed.get("entry"), dict) else {}
+            user_dir = config.USER_PLUGINS_DIR.resolve()
+            already_installed = (user_dir / str(parsed["id"])).exists()
+            return {
+                "ok": True,
+                "sha256": sha256,
+                "file_count": len(files),
+                "total_bytes": total_bytes,
+                "files": files,
+                "python_files": python_files,
+                "has_backend_code": bool(entry.get("backend") or entry.get("mcp") or python_files),
+                "already_installed": already_installed,
+                "plugin": {
+                    "id": parsed["id"],
+                    "name": parsed["name"],
+                    "version": parsed["version"],
+                    "description": parsed["description"],
+                    "permissions": parsed["permissions"],
+                    "contributes": parsed["contributes"],
+                    "entry": entry,
+                    "inbox_config": parsed["inbox_config"],
+                    "default_enabled": parsed["default_enabled"],
+                },
+            }
+
+    def install_plugin_from_zip(self, zip_path: Path) -> dict[str, Any]:
         with tempfile.TemporaryDirectory(prefix="stratum_plugin_stage_") as tmp_dir:
             stage_root = Path(tmp_dir).resolve()
-            total_bytes = 0
-            entry_count = 0
-
-            with zipfile.ZipFile(str(zip_path), "r") as zf:
-                infos = zf.infolist()
-                if len(infos) > MAX_PLUGIN_ZIP_ENTRIES:
-                    raise ValueError(f"압축 파일 내 항목 수가 제한({MAX_PLUGIN_ZIP_ENTRIES})을 초과했습니다.")
-                for info in infos:
-                    entry_count += 1
-                    rel_clean = self._validate_zip_member(info)
-                    if not rel_clean:
-                        continue
-                    total_bytes += max(0, int(info.file_size))
-                    if total_bytes > MAX_PLUGIN_ZIP_UNCOMPRESSED_BYTES:
-                        raise ValueError("압축 해제 총 크기가 제한(50MB)을 초과했습니다.")
-
-                    target = (stage_root / rel_clean).resolve()
-                    try:
-                        target.relative_to(stage_root)
-                    except ValueError as exc:
-                        raise ValueError(f"압축 경로가 스테이징 디렉터리를 벗어났습니다: {info.filename}") from exc
-
-                    if info.is_dir():
-                        target.mkdir(parents=True, exist_ok=True)
-                    else:
-                        target.parent.mkdir(parents=True, exist_ok=True)
-                        written = 0
-                        with zf.open(info, "r") as src_f, target.open("wb") as dst_f:
-                            while True:
-                                chunk = src_f.read(65536)
-                                if not chunk:
-                                    break
-                                written += len(chunk)
-                                if written > MAX_PLUGIN_ZIP_UNCOMPRESSED_BYTES:
-                                    raise ValueError("압축 해제 크기가 제한(50MB)을 초과했습니다.")
-                                dst_f.write(chunk)
-
-            if entry_count == 0:
-                raise ValueError("빈 .zip 파일입니다.")
-
-            # Locate manifest.json either at root or inside a single top-level directory.
-            if (stage_root / "manifest.json").is_file():
-                plugin_root = stage_root
-                try:
-                    raw_manifest = json.loads((plugin_root / "manifest.json").read_text(encoding="utf-8"))
-                except Exception as exc:
-                    raise ValueError(f"manifest.json 파싱 실패: {exc}") from exc
-                plugin_id = str(raw_manifest.get("id") or "").strip() if isinstance(raw_manifest, dict) else ""
-                if not PLUGIN_ID_RE.match(plugin_id):
-                    raise ValueError("id는 소문자 영문/숫자/하이픈(2~49자) 형식이어야 합니다.")
-                wrapped = stage_root / f"__wrap_{plugin_id}" / plugin_id
-                wrapped.mkdir(parents=True, exist_ok=True)
-                for child in list(stage_root.iterdir()):
-                    if child.name == f"__wrap_{plugin_id}":
-                        continue
-                    shutil.move(str(child), str(wrapped / child.name))
-                plugin_root = wrapped
-            else:
-                top_dirs = [p for p in stage_root.iterdir() if p.is_dir() and not p.name.startswith((".", "_"))]
-                top_files = [p for p in stage_root.iterdir() if p.is_file() and not p.name.startswith(".")]
-                if len(top_dirs) != 1 or top_files or not (top_dirs[0] / "manifest.json").is_file():
-                    raise ValueError("압축 루트 또는 단일 최상위 폴더에 manifest.json이 있어야 합니다.")
-                plugin_root = top_dirs[0]
-
-            parsed = self._parse_manifest_dir(plugin_root, {}, source="user")
-            if not parsed["valid"]:
-                raise ValueError(str(parsed["error"] or "유효하지 않은 플러그인 매니페스트입니다."))
+            plugin_root, parsed, _sha256, _files, _python_files, _total_bytes = self._stage_plugin_zip(
+                zip_path, stage_root
+            )
             plugin_id = str(parsed["id"])
-            if plugin_id in bundled_ids:
-                raise ValueError(f"번들 플러그인 '{plugin_id}'은(는) 외부 플러그인으로 덮어쓸 수 없습니다.")
 
             user_dir = config.USER_PLUGINS_DIR.resolve()
             user_dir.mkdir(parents=True, exist_ok=True)
@@ -380,7 +450,7 @@ class PluginLoader:
             try:
                 dest.relative_to(user_dir)
             except ValueError as exc:
-                raise ValueError("유효하지 않은 플러그인 설치 경로입니다.") from exc
+                raise ValueError("Invalid plugin installation path.") from exc
 
             backup: Path | None = None
             tmp_dest = user_dir / f".tmp_install_{plugin_id}"
@@ -408,15 +478,15 @@ class PluginLoader:
     def uninstall_plugin(self, plugin_id: str) -> dict[str, Any]:
         plugin = self.get_plugin(plugin_id)
         if plugin.get("source") != "user":
-            raise ValueError("번들 플러그인은 제거할 수 없습니다.")
+            raise ValueError("Bundled plugins cannot be uninstalled.")
         user_dir = config.USER_PLUGINS_DIR.resolve()
         target = Path(str(plugin.get("plugin_dir") or "")).resolve()
         try:
             target.relative_to(user_dir)
         except ValueError as exc:
-            raise ValueError("유효하지 않은 외부 플러그인 경로입니다.") from exc
+            raise ValueError("Invalid external plugin path.") from exc
         if target == user_dir:
-            raise ValueError("유효하지 않은 외부 플러그인 경로입니다.")
+            raise ValueError("Invalid external plugin path.")
         if target.exists():
             shutil.rmtree(target)
 

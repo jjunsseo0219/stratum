@@ -24,6 +24,7 @@ import type {
   ObsidianConfig,
   OfficeHealth,
   OpenNoteRequestEvent,
+  PluginInspectResponse,
   PluginManifestSummary,
   PluginsListResponse,
   PropertyCountItem,
@@ -302,6 +303,14 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ enabled }),
     }),
+  inspectPluginZip: (file: File) => {
+    const form = new FormData();
+    form.append('file', file);
+    return req<PluginInspectResponse>('/api/plugins/inspect', {
+      method: 'POST',
+      body: form,
+    });
+  },
   installPluginZip: (file: File) => {
     const form = new FormData();
     form.append('file', file);
@@ -363,12 +372,12 @@ export const api = {
     if (pluginId) qs.set('plugin_id', pluginId);
     return req<InboxListResponse>(`/api/inbox/items?${qs.toString()}`);
   },
-  inboxSubmit: (filePath: string, pluginId = 'exam-analyzer', copyToInbox = true) =>
+  inboxSubmit: (filePath: string, pluginId = 'general', copyToInbox = true) =>
     req<{ ok: boolean; duplicate: boolean; sha256: string; item: InboxItem; message?: string }>('/api/inbox/submit', {
       method: 'POST',
       body: JSON.stringify({ file_path: filePath, plugin_id: pluginId, copy_to_inbox: copyToInbox }),
     }),
-  inboxUpload: (file: File, pluginId = 'exam-analyzer') => {
+  inboxUpload: (file: File, pluginId = 'general') => {
     const form = new FormData();
     form.append('file', file);
     form.append('plugin_id', pluginId);

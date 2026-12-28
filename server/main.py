@@ -728,25 +728,22 @@ def _reset_plugin_workers() -> None:
 MAX_PLUGIN_ZIP_BYTES = 30 * 1024 * 1024
 
 
-async def api_plugin_install(request: Request) -> Response:
-    if (denied := _check_auth(request, allow_agent=False)) is not None:
-        return denied
+async def _read_uploaded_plugin_zip(request: Request) -> Path:
     raw_len = request.headers.get("content-length")
     if raw_len and raw_len.isdigit() and int(raw_len) > MAX_PLUGIN_ZIP_BYTES + (1024 * 1024):
-        return JSONResponse({"error": "Plugin archive too large (max 30MB)"}, status_code=413)
-    tmp_path: Path | None = None
-    try:
-        form = await request.form()
-        upload = form.get("file")
-        if upload is None or not hasattr(upload, "read"):
-            return JSONResponse({"error": "file field is required"}, status_code=400)
-        filename = str(getattr(upload, "filename", "") or "")
-        if not filename.lower().endswith(".zip"):
-            return JSONResponse({"error": "Only .zip plugin archives are supported"}, status_code=400)
+        raise OverflowError("Plugin archive too large (max 30MB)")
+    form = await request.form()
+    upload = form.get("file")
+    if upload is None or not hasattr(upload, "read"):
+        raise ValueError("file field is required")
+    filename = str(getattr(upload, "filename", "") or "")
+    if not filename.lower().endswith(".zip"):
+        raise ValueError("Only .zip plugin archives are supported")
 
-        fd, tmp_name = tempfile.mkstemp(prefix="stratum_plugin_upload_", suffix=".zip")
-        tmp_path = Path(tmp_name)
-        total = 0
+    fd, tmp_name = tempfile.mkstemp(prefix="stratum_plugin_upload_", suffix=".zip")
+    tmp_path = Path(tmp_name)
+    total = 0
+    try:
         try:
             with os.fdopen(fd, "wb") as out_f:
                 while True:
@@ -762,7 +759,42 @@ async def api_plugin_install(request: Request) -> Response:
                 await upload.close()
             except Exception:
                 pass
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+    return tmp_path
 
+
+async def api_plugin_inspect(request: Request) -> Response:
+    if (denied := _check_auth(request, allow_agent=False)) is not None:
+        return denied
+    tmp_path: Path | None = None
+    try:
+        tmp_path = await _read_uploaded_plugin_zip(request)
+        res = await asyncio.to_thread(plugin_loader.inspect_plugin_zip, tmp_path)
+        return JSONResponse(res, status_code=200)
+    except OverflowError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=413)
+    except Exception as exc:
+        return _err(exc, 400)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+async def api_plugin_install(request: Request) -> Response:
+    if (denied := _check_auth(request, allow_agent=False)) is not None:
+        return denied
+    tmp_path: Path | None = None
+    try:
+        tmp_path = await _read_uploaded_plugin_zip(request)
         res = await asyncio.to_thread(plugin_loader.install_plugin_from_zip, tmp_path)
         _reset_plugin_workers()
         return JSONResponse({"ok": True, "plugin": res}, status_code=201)
@@ -1063,7 +1095,7 @@ async def api_inbox_submit(request: Request) -> Response:
     try:
         body = await _json_body(request)
         file_path = str(body.get("file_path") or "")
-        plugin_id = str(body.get("plugin_id") or "exam-analyzer")
+        plugin_id = str(body.get("plugin_id") or "general")
         copy_to_inbox = bool(body.get("copy_to_inbox", True))
         res = await asyncio.to_thread(inbox_service.submit_file, file_path, plugin_id, copy_to_inbox)
         if not res["duplicate"]:
@@ -1089,7 +1121,7 @@ async def api_inbox_upload(request: Request) -> Response:
     try:
         form = await request.form()
         upload = form.get("file")
-        plugin_id = str(form.get("plugin_id") or "exam-analyzer").strip() or "exam-analyzer"
+        plugin_id = str(form.get("plugin_id") or "general").strip() or "general"
         if upload is None or not hasattr(upload, "read"):
             return JSONResponse({"error": "file field is required"}, status_code=400)
         filename = str(getattr(upload, "filename", "") or "")
@@ -1475,6 +1507,7 @@ routes = [
     Route("/api/git/status", api_git_status),
     Route("/api/git/commit", api_git_commit, methods=["POST"]),
     Route("/api/plugins", api_plugins_list),
+    Route("/api/plugins/inspect", api_plugin_inspect, methods=["POST"]),
     Route("/api/plugins/install", api_plugin_install, methods=["POST"]),
     Route("/api/plugins/{plugin_id}/toggle", api_plugin_toggle, methods=["POST"]),
     Route("/api/plugins/{plugin_id}", api_plugin_uninstall, methods=["DELETE"]),

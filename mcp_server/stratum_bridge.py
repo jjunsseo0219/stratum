@@ -32,13 +32,51 @@ SENSITIVE_KEYWORDS = (
     "keystore",
 )
 SENSITIVE_EXACT_OR_EXT = (".env", ".pem", ".key", ".p12", ".pfx")
-SKIP_DIRS = {".git", ".obsidian", ".raw", ".archive", ".sub", "node_modules", "__pycache__", "대화기록", "past"}
-PLUGIN_SUBDIRS = {"exam-analyzer": "exam", "office-converter": "office"}
-PLUGIN_ALLOWED_EXTS: dict[str, frozenset[str]] = {
-    "exam-analyzer": frozenset({".pdf", ".png", ".jpg", ".jpeg", ".webp"}),
-    "office-converter": frozenset({".hwpx", ".hwp", ".docx", ".pptx", ".xlsx", ".csv"}),
-}
-ALL_ALLOWED_INBOX_EXTS = frozenset().union(*PLUGIN_ALLOWED_EXTS.values())
+_BASE_SKIP_DIRS = frozenset({".git", ".obsidian", ".raw", ".archive", ".sub", "node_modules", "__pycache__", "past"})
+
+
+def get_skip_dirs() -> set[str]:
+    extra = os.environ.get("STRATUM_IGNORE_DIRS", "")
+    custom = {s.strip() for s in extra.split(",") if s.strip()}
+    return set(_BASE_SKIP_DIRS) | custom
+
+
+SKIP_DIRS = get_skip_dirs()
+DEFAULT_SAFE_INBOX_EXTS: frozenset[str] = frozenset({
+    ".pdf",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".webp",
+    ".hwpx",
+    ".hwp",
+    ".docx",
+    ".pptx",
+    ".xlsx",
+    ".csv",
+    ".txt",
+    ".md",
+})
+
+
+def _load_plugin_inbox_config(plugin_id: str) -> dict[str, Any] | None:
+    pid = (plugin_id or "").strip().lower()
+    if not re.match(r"^[a-z0-9][a-z0-9-]{1,48}$", pid):
+        return None
+    bundled = Path(os.environ.get("STRATUM_PLUGINS_DIR", str(Path(__file__).resolve().parents[1] / "plugins"))).resolve()
+    user_dir = Path(os.environ.get("STRATUM_USER_PLUGINS_DIR", str(get_app_data_dir() / "plugins"))).resolve()
+    for base in (user_dir, bundled):
+        manifest_fp = base / pid / "manifest.json"
+        if not manifest_fp.is_file():
+            continue
+        try:
+            raw = json.loads(manifest_fp.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        cfg = raw.get("inbox_config") if isinstance(raw, dict) else None
+        if isinstance(cfg, dict):
+            return cfg
+    return None
 
 
 def _is_windows() -> bool:
@@ -212,11 +250,31 @@ def _is_sensitive_name(filename: str) -> bool:
 
 
 def _plugin_subdir(plugin_id: str) -> str:
+    cfg = _load_plugin_inbox_config(plugin_id)
+    if cfg:
+        raw_sub = str(cfg.get("subdir") or "").strip().lower()
+        if re.match(r"^[a-z0-9][a-z0-9_-]{0,48}$", raw_sub):
+            return raw_sub
     pid = (plugin_id or "").strip().lower()
-    if pid in PLUGIN_SUBDIRS:
-        return PLUGIN_SUBDIRS[pid]
     cleaned = re.sub(r"[^a-z0-9_-]+", "-", pid).strip("-")
     return cleaned or "general"
+
+
+def _plugin_allowed_exts(plugin_id: str) -> frozenset[str]:
+    cfg = _load_plugin_inbox_config(plugin_id)
+    if cfg and isinstance(cfg.get("allowed_extensions"), list):
+        exts: set[str] = set()
+        for item in cfg["allowed_extensions"]:
+            cleaned = str(item or "").strip().lower()
+            if not cleaned:
+                continue
+            if not cleaned.startswith("."):
+                cleaned = "." + cleaned
+            if re.match(r"^\.[a-z0-9]{1,16}$", cleaned):
+                exts.add(cleaned)
+        if exts:
+            return frozenset(exts)
+    return DEFAULT_SAFE_INBOX_EXTS
 
 
 def _compute_unified_diff(
@@ -316,10 +374,11 @@ def normalize_vault_rel_path(path_str: str, vault_root: Path | None = None) -> s
         cleaned = raw.replace("\\", "/").lstrip("/")
         if not cleaned:
             raise ValueError("Invalid path")
+        effective_skip_dirs = SKIP_DIRS | get_skip_dirs()
         for seg in cleaned.split("/"):
             if not seg or seg in (".", ".."):
                 continue
-            if seg.startswith(".") or seg in SKIP_DIRS:
+            if seg.startswith(".") or seg in effective_skip_dirs:
                 raise PermissionError("Hidden or restricted path rejected")
         resolved = (root / cleaned).resolve()
         try:
@@ -328,8 +387,9 @@ def normalize_vault_rel_path(path_str: str, vault_root: Path | None = None) -> s
             raise ValueError(f"Path traversal rejected: {raw}") from exc
     if not rel_obj.parts:
         raise ValueError("Invalid path")
+    effective_skip_dirs = SKIP_DIRS | get_skip_dirs()
     for part in rel_obj.parts:
-        if part.startswith(".") or part in SKIP_DIRS:
+        if part.startswith(".") or part in effective_skip_dirs:
             raise PermissionError("Hidden or restricted path rejected")
     rel_posix = rel_obj.as_posix()
     if _is_sensitive_path(rel_posix):
@@ -397,8 +457,9 @@ def _scan_review_notes(vault_root: Path) -> list[dict[str, str]]:
     status_re = re.compile(r"(?m)^(?:status|review_status)\s*:\s*[\"']?\s*확인 필요\s*[\"']?\s*$")
     title_re = re.compile(r"(?m)^title\s*:\s*[\"']?(.*?)[\"']?\s*$")
 
+    effective_skip = SKIP_DIRS | get_skip_dirs()
     for root, dirs, files in os.walk(vault_root):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+        dirs[:] = [d for d in dirs if d not in effective_skip and not d.startswith(".")]
         for fname in sorted(files):
             if not fname.lower().endswith(".md") or _is_sensitive_name(fname):
                 continue
@@ -608,7 +669,7 @@ def list_pending_reviews() -> dict[str, Any]:
     }
 
 
-def inbox_submit(file_path: str, plugin_id: str = "exam-analyzer", copy_to_inbox: bool = True) -> dict[str, Any]:
+def inbox_submit(file_path: str, plugin_id: str = "general", copy_to_inbox: bool = True) -> dict[str, Any]:
     _ = copy_to_inbox  # Only files already inside INBOX_DIR are accepted.
     raw_path = (file_path or "").strip()
     if not raw_path or "\x00" in raw_path:
@@ -623,7 +684,7 @@ def inbox_submit(file_path: str, plugin_id: str = "exam-analyzer", copy_to_inbox
         raise PermissionError("Hidden or invalid inbox path rejected")
     if _is_sensitive_path(rel_obj.as_posix()):
         raise PermissionError("Sensitive file submission blocked")
-    allowed_exts = PLUGIN_ALLOWED_EXTS.get((plugin_id or "").strip().lower(), ALL_ALLOWED_INBOX_EXTS)
+    allowed_exts = _plugin_allowed_exts(plugin_id)
     if src.suffix.lower() not in allowed_exts:
         raise ValueError(f"Unsupported file extension for {plugin_id}: {src.suffix}")
     if not src.exists():
@@ -661,7 +722,7 @@ def inbox_submit(file_path: str, plugin_id: str = "exam-analyzer", copy_to_inbox
                 "duplicate": True,
                 "sha256": sha256,
                 "item": existing,
-                "message": f"이미 등록된 동일 파일입니다 ({existing.get('filename', src.name)}).",
+                "message": f"Duplicate file already queued ({existing.get('filename', src.name)}).",
             }
 
     subdir = _plugin_subdir(plugin_id)
@@ -672,7 +733,7 @@ def inbox_submit(file_path: str, plugin_id: str = "exam-analyzer", copy_to_inbox
     item: dict[str, Any] = {
         "id": f"inb_{stamp}_{uuid.uuid4().hex[:8]}",
         "sha256": sha256,
-        "plugin_id": (plugin_id or "exam-analyzer").strip() or "exam-analyzer",
+        "plugin_id": (plugin_id or "general").strip() or "general",
         "subdir": subdir,
         "filename": Path(inbox_path).name,
         "original_path": inbox_path,
@@ -1369,8 +1430,9 @@ def _offline_build_chronicle(
     lint_skipped = 0
 
     if vault_root.is_dir():
+        effective_skip = SKIP_DIRS | get_skip_dirs()
         for root, dirs, files in os.walk(vault_root):
-            dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not d.startswith(".")]
+            dirs[:] = [d for d in dirs if d not in effective_skip and not d.startswith(".")]
             for fn in sorted(files):
                 if not fn.lower().endswith(".md") or _is_sensitive_name(fn):
                     continue

@@ -39,14 +39,26 @@ const SOURCE_LABEL: Record<ChronicleSource, string> = {
   git_timeline: 'Git/3D',
 };
 
-const CAT_COLORS: Record<string, string> = {
-  프로젝트: '#e09145',
-  인사이트: '#f4c38d',
-  내신: '#d6d3d1',
-  수행평가: '#a8a29e',
-  학생자치: '#9c826b',
-  기타: '#78716c',
-};
+const CATEGORY_PALETTE = [
+  '#e09145',
+  '#f4c38d',
+  '#d6d3d1',
+  '#a8a29e',
+  '#9c826b',
+  '#8e9aaf',
+  '#7fa99b',
+];
+
+function getCategoryColor(category: string): string {
+  if (!category || category === '기타' || category === 'General') {
+    return '#78716c';
+  }
+  let sum = 0;
+  for (let i = 0; i < category.length; i += 1) {
+    sum += category.charCodeAt(i);
+  }
+  return CATEGORY_PALETTE[sum % CATEGORY_PALETTE.length];
+}
 
 export function ChroniclePane() {
   const { tx } = useI18n();
@@ -257,7 +269,7 @@ export function ChroniclePane() {
                               title={`${cat}: ${cnt}건`}
                               style={{
                                 flex: cnt,
-                                background: CAT_COLORS[cat] || '#78716c',
+                                background: getCategoryColor(cat),
                                 height: '100%',
                               }}
                             />
@@ -311,7 +323,7 @@ export function ChroniclePane() {
                     title={n.path}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, width: '100%' }}>
-                      <FileText size={12} style={{ color: CAT_COLORS[n.category] || 'var(--text-faint)', flexShrink: 0 }} />
+                      <FileText size={12} style={{ color: getCategoryColor(n.category), flexShrink: 0 }} />
                       <span className="chronicle-evolved-title">{n.title}</span>
                       <span className="chip accent" style={{ fontSize: 10, padding: '0 6px', flexShrink: 0 }}>
                         {n.revision_count}회
@@ -377,7 +389,7 @@ export function ChroniclePane() {
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                         <span
                           className="chronicle-cat-dot"
-                          style={{ background: ev.color || CAT_COLORS[ev.category] || '#78716c' }}
+                          style={{ background: ev.color || getCategoryColor(ev.category) }}
                         />
                         <span className={`chip ${ev.source === 'changelog' ? 'accent' : ev.source === 'past' ? 'warn' : ''}`} style={{ fontSize: 10, padding: '0 6px' }}>
                           {SOURCE_LABEL[ev.source] || ev.source}

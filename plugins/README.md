@@ -1,61 +1,39 @@
 # Stratum Plugins (`plugins/`)
 
-이 디렉터리는 **Stratum 코어 번들 플러그인**(`chat-gemini-cli`)을 두는 곳입니다.
-Core(에디터 · 뷰어 · 3D 그래프 · 제안 검토 · 연대기 · 단일 MCP)를 깨끗하고 가볍게 유지하기 위해,
-선택 워크플로우(`exam-analyzer`, `office-converter`, `pickle-handoff`)는 별도 **`stratum-plugins` 모노레포**로 분리되었습니다.
+This directory holds **bundled core plugins** (currently `chat-gemini-cli`).
+Optional workflow plugins (such as document converters or specialized analyzers) live outside the core repository as user-installable `.zip` packages.
 
-## 탐색 경로 (Bundled + User)
-1. **번들 플러그인** (`source: "bundled"`): `<repo>/plugins/` (`STRATUM_PLUGINS_DIR`)
-2. **외부 사용자 플러그인** (`source: "user"`):
+> **Full SDK Reference:** See [docs/plugin-sdk.md](../docs/plugin-sdk.md) for the complete `manifest.json` schema, `PluginContext` API, backend/automation/MCP hooks, and a minimal working example.
+
+## Discovery Paths (Bundled + User)
+
+1. **Bundled plugins** (`source: "bundled"`): `<repo-or-resources>/plugins/` (`STRATUM_PLUGINS_DIR`)
+2. **External user plugins** (`source: "user"`):
    - Windows: `%LOCALAPPDATA%\stratum\plugins`
    - macOS / Linux: `~/.local/share/stratum/plugins`
-   - 환경 변수 `STRATUM_USER_PLUGINS_DIR`로 재정의 가능
+   - Override via `STRATUM_USER_PLUGINS_DIR`
 
-## 외부 플러그인 설치 / 제거
-- **UI**: Stratum **설정 → 플러그인 → 플러그인 설치 (.zip)**
-- **API**:
-  - `POST /api/plugins/install` (`multipart/form-data`, `file` 필드 `.zip`)
-  - `DELETE /api/plugins/{plugin_id}` (`source: "user"` 전용)
-- 번들 플러그인은 외부 `.zip`으로 덮어쓰거나 제거할 수 없습니다.
+## Installing, Inspecting & Removing External Plugins
 
-## 폴더 구조
+- **UI**: **Settings → Plugins → Install Plugin (.zip)**
+  - Stratum first runs a dry-run security inspection and displays a consent modal with declared permissions, included `.py` files, entrypoints, and archive SHA-256 before installing.
+- **API** (UI master token `STRATUM_TOKEN` required; `STRATUM_AGENT_TOKEN` is denied):
+  - `POST /api/plugins/inspect` (`multipart/form-data`, `file` field `.zip`) — dry-run inspection without installing.
+  - `POST /api/plugins/install` (`multipart/form-data`, `file` field `.zip`) — validate and install into `USER_PLUGINS_DIR`.
+  - `POST /api/plugins/{plugin_id}/toggle` (`{"enabled": true|false}`) — enable or disable.
+  - `DELETE /api/plugins/{plugin_id}` (`source: "user"` only) — uninstall.
+- Bundled plugins cannot be overwritten or removed by external `.zip` packages.
 
-```text
-<plugin-id>/
-├── manifest.json     # 필수: 메타데이터, 권한, 확장 포인트 선언
-├── ui/               # 선택: 패널/명령 프론트엔드
-└── worker/           # 선택: inbox 처리기 또는 로컬 HTTP/stdio 워커
-```
+## Security Notice
 
-## `manifest.json` 최소 스키마
+Third-party plugin Python modules (`entry.backend`, `entry.mcp`) run directly inside the local host process without OS/WASM sandboxing. Only install `.zip` archives from sources you trust. See [SECURITY.md](../SECURITY.md).
 
-```json
-{
-  "id": "exam-analyzer",
-  "name": "시험지 자동 분석기",
-  "version": "0.1.0",
-  "description": "inbox/exam/에 투입된 PDF/이미지를 분석해 내신/ 초안을 생성합니다.",
-  "permissions": ["vault:read", "vault:write", "inbox:process"],
-  "contributes": {
-    "inbox": ["exam"],
-    "ui": ["inspector-tab"]
-  },
-  "default_enabled": false
-}
-```
+---
 
-### 필드 규칙
-- `id`: 소문자 영문/숫자/하이픈(`^[a-z0-9][a-z0-9-]{1,48}$`). **반드시 폴더명과 일치**해야 합니다.
-- `name`, `version`: 필수 문자열.
-- `description`: 선택 문자열.
-- `permissions`: 선택 문자열 배열. 허용 값:
-  - `vault:read`, `vault:write`, `inbox:process`, `network`, `shell:open`, `ui:panel`, `ui:command`
-- `contributes`: 선택 JSON 객체. 허용 키:
-  - `inbox`, `ui`, `commands`, `worker`
-- `default_enabled`: 선택 불리언 (기본값 `false`).
+## 한국어 안내
 
-## 활성화 상태 저장 위치 (고장 격리 · Git 분리)
-- Windows: `%LOCALAPPDATA%\stratum\plugin-state.json`
-- macOS / Linux: `~/.local/share/stratum/plugin-state.json`
-- 형식: `{ "enabled": { "<plugin-id>": true } }`
-- 잘못된 `manifest.json`은 서버를 중단시키지 않으며, `SettingsModal`에 오류 상태로 격리 표시됩니다.
+이 디렉터리는 **Stratum 코어 번들 플러그인**(`chat-gemini-cli`)을 저장합니다.
+- **외부 플러그인 경로**: Windows `%LOCALAPPDATA%\stratum\plugins` / macOS·Linux `~/.local/share/stratum/plugins`
+- **설치 전 보안 확인**: 설정 → 플러그인 → `플러그인 설치 (.zip)` 선택 시 `POST /api/plugins/inspect`로 권한·Python 파일 목록·SHA-256 해시를 먼저 검사하고, 사용자가 명시적으로 신뢰 동의한 경우에만 설치됩니다.
+- **상세 개발 가이드**: [docs/plugin-sdk.md](../docs/plugin-sdk.md)
+- **상태 파일 (Git 분리)**: `<APP_DATA_DIR>/plugin-state.json`

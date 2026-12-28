@@ -4,6 +4,7 @@
 
 | Version | Supported |
 | --- | --- |
+| `0.3.x` / `0.4.x` | Yes |
 | `0.2.x-beta` | Yes |
 | `< 0.2.0-beta` | No |
 
@@ -31,3 +32,19 @@ Stratum is designed as a **local-first** workspace with defense-in-depth boundar
   - `STRATUM_AGENT_TOKEN` (restricted agent/MCP scope) is the only token written to `runtime.json` (with owner-only file permissions where supported) and cannot invoke privileged UI-only actions.
 - **Short-lived scoped tickets**: SSE event streams and `/api/files/raw` requests use HMAC-signed, expiring, single-scope tickets (`events` / `raw`) rather than exposing the master token in URL query strings.
 - **Explicit no-auth warning**: `STRATUM_ALLOW_NO_AUTH=1` is intended strictly for isolated local standalone web development (`dev:server` + `dev:web`). Electron always overrides this to `0` when spawning its managed backend.
+
+## Third-Party Plugin Trust Model
+
+Stratum supports user-installed `.zip` plugins loaded from `USER_PLUGINS_DIR` (`%LOCALAPPDATA%\stratum\plugins` on Windows, `~/.local/share/stratum/plugins` on macOS/Linux).
+
+> **Important trust boundary:** Backend plugin modules declared via `entry.backend` (and MCP modules via `entry.mcp`) are imported and executed directly **inside the local Python host process** via `importlib`. They are **not** isolated by an OS container or WASM sandbox.
+
+To reduce accidental risk before code execution:
+- **Dry-run pre-install inspection (`POST /api/plugins/inspect`)**: Parses `manifest.json`, checks archive limits, lists all included `.py` files and entrypoints, and computes the archive SHA-256 without modifying `USER_PLUGINS_DIR`.
+- **Explicit consent modal in UI**: Settings requires the user to review requested permissions, Python file list, and the SHA-256 digest and explicitly acknowledge the host-process execution warning before calling `POST /api/plugins/install`.
+- **Archive & management safeguards**:
+  - Rejects zip-slip (`..`), absolute/drive-letter paths, and symlinks.
+  - Enforces upload/extraction limits (`30 MB` compressed `.zip`, `50 MB` uncompressed total, `500` entries).
+  - Prevents external plugins from overwriting or uninstalling bundled plugins.
+  - Plugin inspect, install, toggle, and uninstall endpoints strictly require the UI master token (`STRATUM_TOKEN`); `STRATUM_AGENT_TOKEN` is denied (`403`).
+- Only install third-party plugins from authors and repositories you trust, and inspect their source before enabling them.

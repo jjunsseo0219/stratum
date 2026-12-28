@@ -65,7 +65,12 @@ def build_mcp_snippet(
 ) -> dict[str, Any]:
     """Build a ready-to-paste MCP configuration with real absolute paths."""
     resolved_vault = str((vault_root or config.VAULT_ROOT).resolve())
-    resolved_python = str(Path(python_exe or sys.executable).resolve())
+    raw_py = python_exe or os.environ.get("STRATUM_PYTHON_EXE") or sys.executable
+    py_path = Path(raw_py)
+    if py_path.exists() or os.sep in raw_py or "/" in raw_py:
+        resolved_python = str(py_path.resolve())
+    else:
+        resolved_python = raw_py
     resolved_script = str((server_script or (config.PROJECT_ROOT / "mcp_server" / "server.py")).resolve())
     resolved_lang = detect_system_lang(lang)
 

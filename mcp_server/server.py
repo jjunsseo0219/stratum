@@ -587,8 +587,8 @@ def list_pending_reviews() -> str:
 
 
 @server.tool()
-def inbox_submit(file_path: str, plugin: str = "office-converter") -> str:
-    """Submit a file already inside Stratum's INBOX_DIR into the automation queue."""
+def inbox_submit(file_path: str, plugin: str = "general") -> str:
+    """Submit a file already inside Stratum's INBOX_DIR into the automation queue for a plugin."""
     return _json(stratum_bridge.inbox_submit(file_path=file_path, plugin_id=plugin))
 
 

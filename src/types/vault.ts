@@ -451,6 +451,35 @@ export interface PluginsListResponse {
   user_plugins_dir?: string;
 }
 
+export interface PluginInspectResponse {
+  ok: boolean;
+  sha256: string;
+  file_count: number;
+  total_bytes: number;
+  files: string[];
+  python_files: string[];
+  has_backend_code: boolean;
+  already_installed: boolean;
+  plugin: {
+    id: string;
+    name: string;
+    version: string;
+    description: string;
+    permissions: string[];
+    contributes: Record<string, unknown>;
+    entry: { backend?: string; mcp?: string };
+    inbox_config: { subdir: string; allowed_extensions: string[] } | null;
+    default_enabled: boolean;
+  };
+}
+
+export interface PickInboxFileOptions {
+  pluginId: string;
+  subdir?: string;
+  extensions?: string[];
+  title?: string;
+}
+
 export type ProposalStatus = 'pending' | 'accepted' | 'rejected';
 
 export interface EditProposalSummary {
@@ -758,7 +787,7 @@ declare global {
       openWithDefaultApp: (relPath: string) => Promise<DesktopActionResult>;
       startFileDrag: (relPath: string) => void;
       pickInboxFile?: (
-        pluginId: 'exam-analyzer' | 'office-converter'
+        options: PickInboxFileOptions | string
       ) => Promise<{ ok: boolean; canceled?: boolean; inboxPath?: string; filename?: string; error?: string }>;
       pickVaultFolder?: () => Promise<{ ok: boolean; canceled?: boolean; vaultRoot?: string; error?: string }>;
       listRecentVaults?: () => Promise<{ ok: boolean; current: string; vaults: RecentVaultEntry[] }>;

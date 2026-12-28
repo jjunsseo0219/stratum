@@ -1,0 +1,100 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.bundle_target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bundle_target: win32-x64
+            artifact_name: stratum-win32-x64
+          - os: macos-latest
+            bundle_target: darwin-arm64
+            artifact_name: stratum-darwin-arm64
+          - os: ubuntu-latest
+            bundle_target: linux-x64
+            artifact_name: stratum-linux-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Prepare standalone Python bundle
+        run: node scripts/prepare-python-bundle.mjs --target ${{ matrix.bundle_target }}
+
+      - name: Run frontend tests
+        run: npm test
+
+      - name: Build web and Electron
+        run: npm run build
+
+      - name: Package desktop installer (electron-builder)
+        run: npx --yes electron-builder@26.0.12 --config electron-builder.yml --publish never
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          cd release
+          shopt -s nullglob
+          files=(*.exe *.zip *.dmg *.AppImage *.deb)
+          if [ ${#files[@]} -gt 0 ]; then
+            sha256sum "${files[@]}" > "SHA256SUMS-${{ matrix.bundle_target }}.txt"
+          fi
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact_name }}
+          path: |
+            release/*.exe
+            release/*.zip
+            release/*.dmg
+            release/*.AppImage
+            release/*.deb
+            release/SHA256SUMS-*.txt
+          if-no-files-found: warn
+
+  release:
+    name: Create Draft GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Merge SHA-256 checksums
+        run: |
+          cat artifacts/SHA256SUMS-*.txt > artifacts/SHA256SUMS.txt || true
+          rm -f artifacts/SHA256SUMS-*.txt
+
+      - name: Create draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: artifacts/*

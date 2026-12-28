@@ -12,7 +12,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(os.environ.get("STRATUM_PROJECT_ROOT") or Path(__file__).resolve().parents[1]).resolve()
 
 
 def _is_windows() -> bool:
@@ -298,7 +298,7 @@ configure_vault_paths(migrate_legacy=False)
 # Only allow writing/reading real queue.db embeddings when explicitly opted in via STRATUM_USE_RAG=1.
 USE_REAL_RAG = os.environ.get("STRATUM_USE_RAG", "").strip() == "1"
 
-SKIP_DIRS = {
+_BASE_SKIP_DIRS = frozenset({
     ".git",
     ".obsidian",
     ".raw",
@@ -306,8 +306,16 @@ SKIP_DIRS = {
     ".sub",
     "node_modules",
     "__pycache__",
-    "대화기록",
-}
+})
+
+
+def get_skip_dirs() -> set[str]:
+    extra = os.environ.get("STRATUM_IGNORE_DIRS", "")
+    custom = {s.strip() for s in extra.split(",") if s.strip()}
+    return set(_BASE_SKIP_DIRS) | custom
+
+
+SKIP_DIRS = get_skip_dirs()
 
 _FALLBACK_CATEGORY_PALETTE = (
     "#e09145",
@@ -333,7 +341,7 @@ def get_vault_categories(vault_root: Path | None = None) -> tuple[str, ...]:
     root = (vault_root or VAULT_ROOT).resolve()
     if not root.is_dir():
         return ()
-    ignored = SKIP_DIRS | {"past"}
+    ignored = SKIP_DIRS | get_skip_dirs() | {"past"}
     cats: list[str] = []
     try:
         for entry in sorted(root.iterdir(), key=lambda p: p.name.lower()):
@@ -423,6 +431,7 @@ def resolve_vault_path(
     if not cleaned or "\x00" in cleaned:
         raise ValueError("Invalid path")
 
+    effective_skip_dirs = SKIP_DIRS | get_skip_dirs()
     # Pre-resolution segment checks (catch hidden/restricted segments even before symlink/resolve)
     if not allow_hidden:
         for seg in cleaned.split("/"):
@@ -430,7 +439,7 @@ def resolve_vault_path(
                 continue
             if seg == "..":
                 continue
-            if seg.startswith(".") or seg in SKIP_DIRS:
+            if seg.startswith(".") or seg in effective_skip_dirs:
                 raise PermissionError("Hidden or restricted path rejected")
 
     vault_root = VAULT_ROOT.resolve()
@@ -445,7 +454,7 @@ def resolve_vault_path(
 
     if not allow_hidden:
         for part in rel_obj.parts:
-            if part.startswith(".") or part in SKIP_DIRS:
+            if part.startswith(".") or part in effective_skip_dirs:
                 raise PermissionError("Hidden or restricted path rejected")
 
     if not allow_sensitive and is_sensitive_path(rel_obj.as_posix()):
@@ -504,6 +513,6 @@ def to_rel_posix(abs_path: Path | str) -> str:
 
 def infer_category(rel_posix: str) -> str:
     top = rel_posix.split("/", 1)[0] if "/" in rel_posix else ""
-    if not top or top.startswith((".", "_")) or top in SKIP_DIRS or top == "past":
+    if not top or top.startswith((".", "_")) or top in (SKIP_DIRS | get_skip_dirs()) or top == "past":
         return "기타"
     return top
